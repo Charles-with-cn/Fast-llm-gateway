@@ -1,44 +1,47 @@
 # Fast-llm-Gateway
 
-基于 FastAPI + Pydantic 的 OpenAI Compatible LLM 网关：统一接入多个 OpenAI-compatible Provider，提供模型别名、重试、fallback、流式输出、四层调用校验、调用审计与指标持久化。
+**English** | [简体中文](README.zh-CN.md)
 
-## 功能特性
+An OpenAI-compatible LLM gateway built with FastAPI + Pydantic: unify multiple OpenAI-compatible providers behind one API, with model aliases, retry, fallback, streaming, four-layer call validation, and full audit persistence.
 
-- **OpenAI Compatible API** — `/v1/chat/completions`（流式/非流式）、`/v1/models`，FastAPI + Pydantic 构建
-- **多 Provider 配置** — 通过 `config/config.yaml` 声明多个 OpenAI-compatible Provider，API Key 经环境变量注入
-- **模型别名** — 对外暴露稳定别名，内部映射到具体 Provider/模型，切换上游对客户端透明
-- **重试与 Fallback** — 按错误层级可配置的重试策略（指数退避、尊重 Retry-After）与多 Provider fallback 链
-- **四层调用成功校验** — Transport（DNS/超时/连接）→ Provider（429/5xx/认证）→ Protocol（缺 choices/未知事件）→ Semantic（Schema 与业务规则）
-- **流式输出** — SSE 转发，采集 TTFT，逐 chunk 协议校验
-- **Prompt 模板** — 模板、变量与版本管理，支持多版本切换
-- **调用审计与指标** — PostgreSQL 持久化 Token、Cost、TTFT、Latency、重试次数、fallback 路径与错误信息
-- **鉴权与限流** — API Key 鉴权（哈希存储）、基础限流
-- **健康检查与管理接口** — `/health`、`/health/providers`、审计查询、聚合统计、Prompt 管理
+## Features
 
-## 技术栈
+- **OpenAI Compatible API** — Dual-form endpoints `/v1/chat/completions` and `/v1/responses` (streaming & non-streaming), built on FastAPI + Pydantic
+- **Multi-Provider Configuration** — Declare multiple OpenAI-compatible providers in `config/config.yaml`; API keys are injected via environment variables
+- **Model Aliases** — Stable public aliases mapped to concrete provider/models internally; upstream switches are transparent to clients
+- **Retry & Fallback** — Layer-aware retry policy (exponential backoff, respects Retry-After) with multi-provider fallback chains and alias-level budgets
+- **Four-Layer Call Validation** — Transport (DNS/timeout/connection) → Provider (429/5xx/auth) → Protocol (missing choices/unknown events) → Semantic (JSON Schema + declarative business rules)
+- **Streaming** — SSE forwarding with TTFT measurement, first-chunk gate, and a three-state terminal machine
+- **Prompt Templates** — Files as the single source of truth; name+version+hash immutability; sandboxed rendering with context-budget enforcement
+- **Audit & Metrics** — PostgreSQL-persisted nine-dimension traces, per-attempt records, frozen cost snapshots, and Prometheus metrics
+- **Auth & Rate Limiting** — API key authentication (hashed storage + admin issuance API) with four-layer admission control (global/tenant/provider/TPM)
+- **Idempotency** — `Idempotency-Key` support for non-streaming requests; single-flight with in-memory/PG dual-mode storage
+- **Health & Admin** — `/health`, `/health/providers`, circuit-breaker state machine + active probing, `/admin/keys` issuance
+
+## Tech Stack
 
 FastAPI · Pydantic · httpx (async) · PostgreSQL (SQLAlchemy 2.0 async + asyncpg) · Alembic
 
-## 快速开始
+## Quick Start
 
 ```bash
-# 1. 启动 PostgreSQL
+# 1. Start PostgreSQL
 docker compose -f deploy/docker-compose.yml up -d
 
-# 2. 安装依赖
+# 2. Install dependencies
 pip install -e .
 
-# 3. 配置环境变量
-cp .env.example .env   # 填入各 Provider 的 API Key 与 DATABASE_URL
+# 3. Configure environment variables
+cp .env.example .env   # Fill in provider API keys and DATABASE_URL
 
-# 4. 编辑 config/config.yaml，配置 Provider 与模型别名
+# 4. Edit config/config.yaml to configure providers and model aliases
 
-# 5. 运行迁移并启动
+# 5. Run migrations and start
 alembic upgrade head
 uvicorn fast_llm_gateway.main:app --reload
 ```
 
-## 使用示例
+## Usage Example
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
@@ -46,102 +49,103 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gpt-fast",
-    "messages": [{"role": "user", "content": "你好"}],
+    "messages": [{"role": "user", "content": "Hello"}],
     "stream": true
   }'
 ```
 
-`model` 字段填写在 `config.yaml` 中定义的别名，网关自动完成路由、重试与 fallback。
+The `model` field takes an alias defined in `config.yaml`; routing, retry, and fallback are handled automatically by the gateway.
 
-## 项目结构
+## Project Structure
 
 ```
 src/fast_llm_gateway/
-├── api/          # OpenAI 兼容路由与管理接口
-├── schemas/      # Pydantic 请求/响应模型
-├── core/         # 配置加载与日志
-├── providers/    # Provider 抽象与注册表
-├── gateway/      # 路由、重试、fallback、流式转发
-├── validation/   # 四层调用成功校验（Transport/Provider/Protocol/Semantic）
-├── prompts/      # Prompt 模板、变量与版本管理
-├── middleware/   # 鉴权与限流
-├── audit/        # 调用审计
-└── storage/      # PostgreSQL 持久化与迁移
+├── api/          # OpenAI-compatible routes & admin APIs (dual-form inbound/outbound translation)
+├── schemas/      # Pydantic request/response models
+├── core/         # Configuration loading & logging
+├── providers/    # Provider abstraction & registry (error normalization)
+├── gateway/      # Routing, retry, fallback, stream gate, health state machine & probing
+├── validation/   # L4 business-rules engine (regex/enum/closed_enum/business_rule)
+├── prompts/      # Prompt templates, variables & versioning (immutable contracts)
+├── middleware/   # Authentication & rate limiting
+├── audit/        # Call auditing (traces/cost/metrics)
+└── storage/      # PostgreSQL persistence & migrations
 ```
 
-详细设计见 [docs/architecture.md](docs/architecture.md)。
+See [docs/architecture.md](docs/architecture.md) for the full design.
 
-## 执行流程
+## Execution Flow
 
-一次 `POST /v1/chat/completions` / `POST /v1/responses` 调用的完整生命周期：
+Full lifecycle of a `POST /v1/chat/completions` / `POST /v1/responses` call:
 
 ```mermaid
 flowchart TD
-    A[Client<br>curl / SDK / Harness] --> B[request_id 中间件]
-    B --> C{AuthMiddleware 鉴权<br>api_keys 表 / env 双模式}
-    C -->|401| ERR[统一错误体]
-    C --> D[幂等检查<br>内存 / PG 双模式]
-    D --> E[L1 语法 → L2 词汇 → Prompt 展开<br>入站 normalizer 归一化]
-    E --> F[Router 四步<br>候选 → 能力 → 策略熔断 → 评分]
-    F --> G[route_decisions 持久化]
-    F --> H[四层许可<br>全局/租户/供应商/TPM]
+    A[Client<br>curl / SDK / Harness] --> B[request_id middleware]
+    B --> C{AuthMiddleware<br>api_keys table / env dual-mode}
+    C -->|401| ERR[Unified error body]
+    C --> D[Idempotency check<br>memory / PG dual-mode]
+    D --> E[L1 syntax → L2 vocabulary → Prompt expansion<br>inbound normalizer]
+    E --> F[Router 4 steps<br>candidates → capability → circuit policy → scoring]
+    F --> G[route_decisions persisted]
+    F --> H[4-layer admission<br>global/tenant/provider/TPM]
     H -->|429| ERR
-    H --> I[Fallback×Retry 循环<br>别名级预算守门]
-    I --> J[Adapter 动态流式<br>L1/L2/L3 错误归一化]
-    J --> K[gate_stream 首 chunk 闸门 + TTFT]
-    K --> L[出站编码<br>chat to_sse / responses to_responses_sse]
-    L --> M[L4-a Structured Schema 校验 + 自治修复]
-    M --> N[L4-b SemanticValidator 业务规则<br>audit_only 记录 / truncate 422]
-    N --> O[终态机 completed / failed / cancelled]
-    O --> P[call_records 九维度 + call_attempts 逐跳<br>PostgreSQL 五表 / repo=None 降级]
-    Q[HealthProber 主动探测<br>仅熔断期间 GET /models，默认关闭] -.->|record_probe 关闸| F
+    H --> I[Fallback×Retry loop<br>alias-level budgets]
+    I --> J[Adapter dynamic streaming<br>L1/L2/L3 error normalization]
+    J --> K[gate_stream first-chunk gate + TTFT]
+    K --> L[Outbound encoding<br>chat to_sse / responses to_responses_sse]
+    L --> M[L4-a Structured Schema validation + bounded repair]
+    M --> N[L4-b SemanticValidator business rules<br>audit_only record / truncate 422]
+    N --> O[Terminal machine completed / failed / cancelled]
+    O --> P[call_records 9-dim + call_attempts per-hop<br>PostgreSQL 5 tables / repo=None fallback]
+    Q[HealthProber active probing<br>circuit-open only, GET /models, off by default] -.->|record_probe closes circuit| F
 ```
 
-完整彩色版（泳道配色 + 拒绝分支 + 管理面）：[docs/gateway-flow.html](docs/gateway-flow.html)（浏览器直接打开）。
+Full-color version (lane colors + rejection branches + admin surface): [docs/gateway-flow.html](docs/gateway-flow.html) (open in a browser).
 
-## 存储与密钥发放
+## Storage & Key Issuance
 
-**环境变量（只走 env，不进 config.yaml）：**
+**Environment variables (env only, never in config.yaml):**
 
-| 变量 | 说明 |
+| Variable | Description |
 |---|---|
-| `DATABASE_URL` | PostgreSQL 连接串（`postgresql+asyncpg://...`）。配置即启用：审计三写落库、api_keys 表 DB 鉴权、idempotency_keys 表幂等；未配置自动降级（审计仅日志、env 鉴权、内存幂等） |
-| `GATEWAY_ADMIN_KEY` | admin 密钥发放接口引导 Key（`X-Admin-Key` 头）；未配置时 `/admin/keys` 关闭（404），防裸奔 |
+| `DATABASE_URL` | PostgreSQL DSN (`postgresql+asyncpg://...`). When set: audit writes, DB-mode API key auth, PG idempotency. When absent: automatic fallback (audit skipped, env-based auth, in-memory idempotency) |
+| `GATEWAY_ADMIN_KEY` | Bootstrap key for admin issuance API (`X-Admin-Key` header); when unset, `/admin/keys` is closed (404) |
 
-**迁移：**
+**Migrations:**
 
 ```bash
-alembic upgrade head          # 建五表：call_records / call_attempts / route_decisions / api_keys / idempotency_keys
-alembic upgrade head --sql    # 离线生成 DDL 脚本（无需真实数据库）
+alembic upgrade head          # Create 5 tables: call_records / call_attempts / route_decisions / api_keys / idempotency_keys
+alembic upgrade head --sql    # Generate DDL offline (no live database required)
 ```
 
-**真实 PG 手动冒烟：**
+**Manual smoke test with real PostgreSQL:**
 
 ```bash
-# 1. 迁移建表
+# 1. Run migrations
 DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/fast_llm_gateway alembic upgrade head
 
-# 2. 启动网关（DATABASE_URL + GATEWAY_ADMIN_KEY 已配置）
+# 2. Start the gateway (DATABASE_URL + GATEWAY_ADMIN_KEY configured)
 uvicorn fast_llm_gateway.main:app
 
-# 3. 发放一把调用方 Key（明文仅本次返回一次，库中只存 sha256 哈希）
+# 3. Issue a caller key (plaintext returned once only; only sha256 hash is stored)
 curl -X POST http://localhost:8000/admin/keys \
   -H "X-Admin-Key: <GATEWAY_ADMIN_KEY>" -H "Content-Type: application/json" \
   -d '{"name": "smoke", "rate_limit": 60}'
 
-# 4. 用发放的 Key 调用（DB 模式鉴权 + 租户 RPM 生效）
+# 4. Call with the issued key (DB-mode auth + per-tenant RPM in effect)
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer gw-<上一步返回的明文>" \
+  -H "Authorization: Bearer gw-<plaintext-from-previous-step>" \
   -H "Content-Type: application/json" \
-  -d '{"model": "<别名>", "messages": [{"role": "user", "content": "hi"}]}'
+  -d '{"model": "<alias>", "messages": [{"role": "user", "content": "hi"}]}'
 
-# 5. 核验落库：call_records / route_decisions / idempotency_keys（非流式带 Idempotency-Key 调两次）
+# 5. Verify persistence: call_records / route_decisions / idempotency_keys (call twice with an Idempotency-Key)
 ```
 
-## 文档
+## Documentation
 
-- [架构文档](docs/architecture.md) — 请求流程、四层校验、配置与数据模型设计
+- [Architecture](docs/architecture.md) — Request flow, four-layer validation, configuration & data model design
+- [Assertion Registry](docs/test-assertions.md) — 161 registered test assertions (coverage tracking & management)
 
-## 状态
+## Status
 
-全部功能域已落地：双形态 API（Chat/Responses 双模式 + 幂等）、四层调用成功校验（含业务规则引擎）、Prompt 行为契约、可观测性（Trace 九维度 + 逐跳 + Metrics）、storage 持久化（五表 + Alembic + 双模式）、鉴权/限流/密钥发放、健康状态机 + 主动探测。161 个测试全离线通过，断言清单见 [docs/test-assertions.md](docs/test-assertions.md)。
+All feature domains are complete: dual-form API (Chat/Responses, streaming & non-streaming, with idempotency), four-layer call validation (including the business-rules engine), Prompt behavioral contracts, observability (nine-dimension traces + per-attempt records + metrics), storage persistence (5 tables + Alembic + dual-mode), auth/rate-limiting/key issuance, and health state machine + active probing. 161 tests pass fully offline.
