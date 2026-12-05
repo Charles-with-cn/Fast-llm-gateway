@@ -1,12 +1,22 @@
 # 虚拟环境（依赖隔离，不入库）
 .venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
 
-# Python 缓存
+# Python 缓存与打包产物
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
 build/
 dist/
+downloads/
+eggs/
+.eggs/
+wheels/
 
 # 环境变量与密钥（绝不入库）
 .env
@@ -14,3 +24,20 @@ dist/
 # 测试与工具缓存
 .pytest_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+
+# 类型检查与静态分析缓存
+.mypy_cache/
+.pyre/
+.pytype/
+
+# Jupyter
+.ipynb_checkpoints
+
+# Cython
+cython_debug/
