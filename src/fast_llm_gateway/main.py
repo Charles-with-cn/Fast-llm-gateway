@@ -1,0 +1,85 @@
+"""FastAPI 应用入口：装配路由、异常处理器、生命周期与 request_id 中间件。"""
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from .api.deps import get_session_factory
+from .api.errors import domain_error_handler, validation_error_handler
+from .api.idempotency import IdempotencyStore
+from .api.routes import admin, chat, health, models, responses
+from .domain.errors import DomainError
+from .middleware.auth import ApiKeyVerifier, AuthMiddleware
+from .storage.repositories.idempotency_repo import PgIdempotencyStore
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
+    """生命周期：startup 按需启动主动健康探测器；shutdown 取消探测并释放数据库连接池。"""
+    import asyncio
+    import os
+
+    prober = None
+    prober_task = None
+    # 主动健康探测：默认关闭；开启后复用现有配置加载结果与 engine 的 HealthTracker
+    from .api.deps import get_gateway
+    from .core.config import load_config
+
+    cfg, _ = load_config(os.environ.get("GATEWAY_CONFIG", "config/config.yaml"))
+    if cfg.health.probe.enabled:
+        from .gateway.prober import HealthProber
+
+        gateway = get_gateway()  # lru_cache：与请求链路同一实例，共享 HealthTracker
+        prober = HealthProber(gateway.health_tracker, cfg.providers, cfg.health.probe)  # type: ignore[attr-defined]
+        prober_task = asyncio.create_task(prober.run())
+    yield
+    if prober_task is not None:
+        prober_task.cancel()
+        try:
+            await prober_task
+        except asyncio.CancelledError:
+            pass
+    if prober is not None:
+        await prober.aclose()
+    factory = get_session_factory()
+    if factory is not None:
+        await factory.kw["bind"].dispose()  # 释放异步 engine 连接池
+
+
+app = FastAPI(title="Fast-llm-Gateway", version="0.1.0", lifespan=lifespan)
+
+# 模块级装配：存储双模式——DATABASE_URL 已配置用 PG 版（鉴权查表 + 幂等落库），否则内存/env 版
+_session_factory = get_session_factory()
+app.state.db_session_factory = _session_factory
+app.state.api_key_verifier = ApiKeyVerifier(_session_factory)
+app.state.idempotency = (
+    PgIdempotencyStore(_session_factory) if _session_factory is not None else IdempotencyStore()
+)
+
+
+async def request_id_middleware(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """生成/透传 request_id，贯穿审计与错误响应；透传 Harness 关联头。"""
+    request.state.request_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:24]}"
+    # Harness 关联头透传，只记录不解释
+    request.state.run_id = request.headers.get("X-Run-Id")
+    request.state.step_id = request.headers.get("X-Step-Id")
+    return await call_next(request)
+
+
+# 三级校验漏斗失败与领域错误的统一翻译
+app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
+app.add_exception_handler(DomainError, domain_error_handler)  # type: ignore[arg-type]
+
+# 中间件顺序（Starlette 后注册者为最外层）：auth 内层，request_id 最外层
+app.add_middleware(AuthMiddleware)
+app.add_middleware(BaseHTTPMiddleware, dispatch=request_id_middleware)
+
+app.include_router(chat.router)
+app.include_router(responses.router)
+app.include_router(models.router)
+app.include_router(admin.router)
+app.include_router(health.router)

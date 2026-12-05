@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fast-llm-Gateway 执行流程图 v2</title>
+<style>
+  :root{
+    --c-client:#64748b; --c-api:#2563eb; --c-core:#7c3aed; --c-provider:#059669;
+    --c-audit:#b45309; --c-error:#dc2626; --c-ok:#16a34a; --c-store:#0e7490;
+    --bg:#f8fafc; --line:#cbd5e1;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);
+       color:#1e293b;line-height:1.6;padding:32px;max-width:1020px;margin:0 auto}
+  h1{font-size:24px;margin-bottom:6px}
+  .sub{color:#64748b;margin-bottom:24px;font-size:14px}
+  h2{font-size:16px;margin:28px 0 12px;padding-left:10px;border-left:4px solid var(--c-core)}
+  .lane{display:flex;flex-direction:column;align-items:center;gap:0}
+  .node{min-width:300px;max-width:680px;padding:10px 16px;border-radius:8px;
+        border:1.5px solid var(--line);background:#fff;text-align:center;
+        font-size:14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+  .node b{display:block;font-size:13px}
+  .node small{color:#64748b;display:block;font-size:12px}
+  .arrow{width:2px;height:22px;background:var(--line);position:relative}
+  .arrow::after{content:"";position:absolute;bottom:-6px;left:-4px;
+    border:5px solid transparent;border-top-color:var(--line)}
+  .client{border-color:var(--c-client);background:#f1f5f9}
+  .api{border-color:var(--c-api);background:#eff6ff}
+  .core{border-color:var(--c-core);background:#f5f3ff}
+  .provider{border-color:var(--c-provider);background:#ecfdf5}
+  .audit{border-color:var(--c-audit);background:#fffbeb}
+  .store{border-color:var(--c-store);background:#ecfeff}
+  .reject{border-color:var(--c-error);background:#fef2f2;color:#991b1b}
+  .success{border-color:var(--c-ok);background:#f0fdf4;color:#166534}
+  .branch{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin:8px 0}
+  .branch .node{min-width:200px}
+  .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;
+       font-weight:600;color:#fff;margin-right:4px}
+  .t-api{background:var(--c-api)} .t-core{background:var(--c-core)}
+  .t-provider{background:var(--c-provider)} .t-audit{background:var(--c-audit)}
+  .t-store{background:var(--c-store)} .t-error{background:var(--c-error)} .t-ok{background:var(--c-ok)}
+  .loop{border:2px dashed var(--c-core);border-radius:12px;padding:16px 12px;
+        margin:4px 0;background:#faf5ff}
+  .loop-title{font-size:12px;color:var(--c-core);font-weight:700;text-align:center;margin-bottom:10px}
+  .side{border:2px dashed var(--c-provider);border-radius:12px;padding:14px 16px;
+        margin-top:6px;background:#f0fdf4;max-width:680px}
+  .side-title{font-size:12px;color:var(--c-provider);font-weight:700;margin-bottom:6px}
+  .legend{margin-top:32px;padding:12px 16px;background:#fff;border:1px solid var(--line);
+          border-radius:8px;font-size:13px;color:#475569}
+  .legend span{margin-right:14px;white-space:nowrap}
+  .ver{margin-top:20px;font-size:12px;color:#94a3b8;text-align:center}
+</style>
+</head>
+<body>
+<h1>Fast-llm-Gateway 执行流程图 <small style="font-size:14px;color:#64748b">v2</small></h1>
+<p class="sub">一次 <code>POST /v1/chat/completions</code> / <code>POST /v1/responses</code> 调用的完整生命周期（与当前已落地代码一致，161 测试全绿）</p>
+
+<h2>一、接入层（Middleware）</h2>
+<div class="lane">
+  <div class="node client"><b>Client</b>curl / OpenAI SDK / Harness（可携带 Idempotency-Key / X-Run-Id / X-Step-Id）</div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">中间件</span><b>request_id 生成/透传</b></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">中间件</span><b>AuthMiddleware 鉴权（双模式）</b><small>DATABASE_URL 已配置 → 查 api_keys 表（哈希 + is_active + 取出 rate_limit 与租户身份）<br>未配置 → env GATEWAY_API_KEYS 内存校验（开发态）</small></div>
+  <div class="arrow"></div>
+  <div class="branch">
+    <div class="node success"><b>继续</b><small>租户身份写入 request.state</small></div>
+    <div class="node reject"><span class="tag t-error">拒绝</span><b>401 INVALID_API_KEY</b></div>
+  </div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">路由</span><b>幂等检查（双模式存储）</b><small>内存版（单实例）/ PG idempotency_keys 表（INSERT 抢键 single-flight）<br>同指纹重放 / 异指纹 409 / 流式带键 400</small></div>
+</div>
+
+<h2>二、API 边界：三级校验漏斗 + 双形态</h2>
+<div class="lane">
+  <div class="node api"><span class="tag t-api">漏斗 L1</span><b>语法校验</b><small>Pydantic 解析，extra="forbid"</small></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">漏斗 L2</span><b>词汇校验</b><small>不支持字段全量列出 unsupported_params（chat / responses 双清单）</small></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">Prompt 模式</span><b>expand_prompt_request</b><small>冲突检查 → Bundle 解析（name+version+hash 不可变）→ 变量校验 → 沙箱渲染 → context 预算守门</small></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">入站翻译</span><b>to_domain（normalizer）</b><small>chat / responses 外部协议 → 统一领域模型</small></div>
+  <div class="arrow"></div>
+  <div class="branch">
+    <div class="node success"><b>进入路由</b></div>
+    <div class="node reject"><span class="tag t-error">拒绝</span><b>400 统一错误体</b><small>invalid_request / prompt_* / unsupported_*</small></div>
+  </div>
+</div>
+
+<h2>三、Router 四步决策</h2>
+<div class="lane">
+  <div class="node core"><span class="tag t-core">①</span><b>候选解析</b><small>逻辑别名 → primary + fallbacks（仅 active 端点）</small></div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">②</span><b>能力过滤</b><small>api_shape / tools / json_schema / vision / context_window 全量缺口</small></div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">③</span><b>策略过滤</b><small>健康状态（circuit_open 剔除）· 预算尽力拦截</small></div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">④</span><b>评分排序</b><small>0.4·priority + 0.3·cost + 0.2·health + 0.1·latency，同分按配置顺序</small></div>
+  <div class="arrow"></div>
+  <div class="node audit"><span class="tag t-audit">Trace</span><b>route_decisions 持久化</b><small>candidates / rejected[step+reason] / scores / winner / policy_version（配置+规则集 hash）</small></div>
+  <div class="arrow"></div>
+  <div class="branch">
+    <div class="node success"><b>有效链 ordered</b></div>
+    <div class="node reject"><span class="tag t-error">拒绝</span><b>400 / 502</b><small>unsupported_capability / all_providers_exhausted 携明细</small></div>
+  </div>
+</div>
+
+<h2>四、许可控制与执行循环</h2>
+<div class="lane">
+  <div class="node core"><span class="tag t-core">Admission</span><b>四层许可（拒绝不排队）</b><small>全局并发 → 租户 QPS+并发（每 Key rate_limit）→ 模型 TPM<br>失败 429 + Retry-After；槽持有整个流</small></div>
+  <div class="arrow"></div>
+  <div class="loop">
+    <div class="loop-title">Fallback 链 × 重试循环（首 chunk 发出前有效，别名级预算守门）</div>
+    <div class="lane">
+      <div class="node core"><span class="tag t-core">尝试</span><b>链上下一端点 + 供应商并发槽</b><small>预算：total 120s / attempt 60s / TTFT 15s</small></div>
+      <div class="arrow"></div>
+      <div class="node provider"><span class="tag t-provider">Adapter</span><b>动态流式上游调用 + 错误归一化</b><small>streaming=true：SSE 增量解析；false：非流式 + 事件合成<br>L1 Transport（超时/连接）· L2 Provider（429/5xx/401）· L3 Protocol（缺 choices/未知事件/畸形 chunk）<br>max_retries=0，信息分级（原文仅进 detail）</small></div>
+      <div class="arrow"></div>
+      <div class="node core"><span class="tag t-core">闸门</span><b>gate_stream + TTFT 打点</b><small>首个业务 delta 为准；拉取式背压；取消传播</small></div>
+      <div class="arrow"></div>
+      <div class="branch">
+        <div class="node success"><span class="tag t-ok">成功</span><b>首业务事件到达</b><small>记录健康成功 + TTFT</small></div>
+        <div class="node core"><span class="tag t-core">重试</span><b>retryable + 预算内</b><small>退避尊重 Retry-After；不可重试看 fallbackable（L3/401 直接换端点）</small></div>
+        <div class="node reject"><span class="tag t-error">失败</span><b>链耗尽 502</b><small>all_providers_exhausted + 完整轨迹；喂健康状态机</small></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>五、出站翻译与终态（双形态编码）</h2>
+<div class="lane">
+  <div class="branch">
+    <div class="node api"><span class="tag t-api">chat 形态</span><b>to_sse</b><small>领域事件 → chat.completion.chunk SSE</small></div>
+    <div class="node api"><span class="tag t-api">responses 形态</span><b>to_responses_sse / from_domain</b><small>开启三帧 → output_text.delta → 收尾四帧（response.completed 含 usage）<br>Notice → SSE 注释行（SDK 无感）</small></div>
+  </div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">L4-a</span><b>Structured 本地 Schema 校验</b><small>fence 提取 → jsonschema 校验 → 失败自治修复（有限次数、共享预算、新 call_id 关联、修复前发 Notice）</small></div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">L4-b</span><b>SemanticValidator 业务规则（validation/）</b><small>别名绑定 RuleRef{name,version} → regex / enum / closed_enum / business_rule（声明式，禁 eval）<br>audit_only：违规明细进 Trace 放行；truncate：422 BUSINESS_RULE_VIOLATION / 流式 ErrorEvent 终止</small></div>
+  <div class="arrow"></div>
+  <div class="node core"><span class="tag t-core">终态机</span><b>唯一终态（原子迁移）</b><small>completed / failed / cancelled；首 chunk 后失败 ErrorEvent 终止，不重试不拼接；部分输出随 Trace 持久化（用户所见与 Trace 一致）</small></div>
+</div>
+
+<h2>六、可观测性与持久化（贯穿全程，异常隔离）</h2>
+<div class="lane">
+  <div class="node audit"><span class="tag t-audit">Trace</span><b>call_records 九维度 + call_attempts 逐跳</b><small>关联 / 路由 / Prompt 四件套 / 用量细目 / 六层延迟 / 弹性 / 终态 / 错误 / 成本冻结（price_version）<br>+ semantic_ruleset / semantic_violations；敏感内容按 none/sample/masked/full 脱敏</small></div>
+  <div class="arrow"></div>
+  <div class="node store"><span class="tag t-store">Storage</span><b>PostgreSQL 五表（双模式）</b><small>call_records / call_attempts / route_decisions / api_keys / idempotency_keys<br>Alembic 迁移管理；DATABASE_URL 未配置 → repo=None 降级（审计静默跳过，服务可跑）</small></div>
+  <div class="arrow"></div>
+  <div class="node audit"><span class="tag t-audit">Metrics</span><b>/metrics（Prometheus）</b><small>标签白名单；审计写入失败降级 warning，绝不把成功调用变 500</small></div>
+</div>
+
+<h2>七、健康管理（被动 + 主动）</h2>
+<div class="lane">
+  <div class="node core"><span class="tag t-core">被动</span><b>健康状态机（内存）</b><small>滑动窗口 N=50；连续失败 ≥5 熔断；冷却 30s；半开 1 探测；不设 degraded</small></div>
+  <div class="arrow"></div>
+  <div class="node provider"><span class="tag t-provider">主动探测</span><b>HealthProber（默认关闭）</b><small>仅熔断期间按间隔（10s）GET /models 探活（零推理费用，按 provider 去重）<br>成功 → record_probe 直接关闸；失败 → 重置冷却；不占许可、不写审计</small></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">观测</span><b>GET /health · /health/providers</b><small>进程存活；端点 status/score/p50_ttft/last_probe_at（ops 白名单）</small></div>
+</div>
+
+<h2>八、管理面（Admin）</h2>
+<div class="lane">
+  <div class="node api"><span class="tag t-api">密钥发放</span><b>POST/GET /admin/keys · deactivate</b><small>GATEWAY_ADMIN_KEY 引导（未配置接口关闭）；明文仅创建时返回一次，库只存哈希</small></div>
+  <div class="arrow"></div>
+  <div class="node api"><span class="tag t-api">注册表查询</span><b>GET /admin/prompts · /v1/models</b><small>Prompt Bundle name/version/hash；active 逻辑模型名</small></div>
+</div>
+
+<div class="legend">
+  <b>图例：</b>
+  <span>⬜ 灰=客户端</span><span>🔵 蓝=API 边界</span><span>🟣 紫=网关核心</span>
+  <span>🟢 绿=Provider/探测</span><span>🟠 橙=可观测性</span><span>🩵 青=持久化</span><span>🔴 红=拒绝/失败</span>
+  <span>虚线框=重试与 fallback 循环域</span>
+</div>
+<div class="ver">v2 更新点：L4 业务规则引擎 · responses 出站编码 · storage 双模式五表 · api_keys 发放 · 主动健康探测 · 幂等 PG 模式</div>
+</body>
+</html>

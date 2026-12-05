@@ -1,0 +1,269 @@
+"""Responses 规范化：外部请求 → 领域模型；领域结果/事件 → Responses 协议出站编码。
+
+仅发往原生支持 Responses 的 Provider。出站编码与 chat_completions 同构：
+to_sse 内部状态机维护 response_id（request_id 语义）、item_id、output_index、
+content_part 开闭状态与 usage 缓存；from_domain 产出与 completed 帧内一致的对象。
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import AsyncIterator
+
+from ...domain.capabilities import ApiShape, Capabilities
+from ...domain.errors import DomainError, ErrorCode, Layer
+from ...domain.events import (
+    ContentDelta,
+    Done,
+    ErrorEvent,
+    MessageStart,
+    Notice,
+    StreamEvent,
+    ToolCallDelta,
+    UsageEvent,
+)
+from ...domain.messages import (
+    AssistantResult,
+    Message,
+    ResponsesRequest,
+    Role,
+    ToolDefinition,
+    Usage,
+)
+from ...schemas.responses import ResponsesApiRequest
+
+
+def to_domain(req: ResponsesApiRequest, request_id: str) -> ResponsesRequest:
+    """外部 Responses 请求 → 领域模型，纯字段映射。"""
+    return ResponsesRequest(
+        request_id=request_id,
+        requested_model=req.model,
+        input=[Message(role=Role(m.role), content=m.content if isinstance(m.content, str) else None)
+               for m in req.input] if isinstance(req.input, list) else req.input,
+        instructions=req.instructions,
+        stream=req.stream,
+        max_output_tokens=req.max_output_tokens,
+        temperature=req.temperature,
+        top_p=req.top_p,
+        tools=[
+            ToolDefinition(
+                name=t.function.name,
+                description=t.function.description,
+                parameters=t.function.parameters or {},
+                strict=t.function.strict,
+            )
+            for t in req.tools
+        ] if req.tools else None,
+        tool_choice=req.tool_choice,
+    )
+
+
+def capability_gaps(req: ResponsesRequest, caps: Capabilities) -> list[str]:
+    """收集请求与能力矩阵的全部缺口（非抛出式），供三级漏斗与路由能力过滤复用。"""
+    gaps: list[str] = []
+    if ApiShape.RESPONSES not in caps.api_shapes:
+        gaps.append("api_shape:responses")
+    if req.tools and not caps.tools:
+        gaps.append("tools")
+    return gaps
+
+
+def check_capabilities(req: ResponsesRequest, caps: Capabilities) -> None:
+    """能力校验：api_shape 为硬过滤条件，缺口一次性列出并拒绝。"""
+    gaps = capability_gaps(req, caps)
+
+    if gaps:
+        raise DomainError(
+            ErrorCode.UNSUPPORTED_CAPABILITY,
+            f"Model '{req.requested_model}' does not support: {', '.join(gaps)}.",
+            layer=Layer.REQUEST,
+            capability=",".join(gaps),
+        )
+
+
+def _usage_obj(usage: Usage) -> dict:
+    """领域用量 → Responses usage 对象（含 cached/reasoning 细目）。"""
+    return {
+        "input_tokens": usage.prompt_tokens,
+        "input_tokens_details": {"cached_tokens": usage.cached_tokens},
+        "output_tokens": usage.completion_tokens,
+        "output_tokens_details": {"reasoning_tokens": usage.reasoning_tokens},
+        "total_tokens": usage.total_tokens,
+    }
+
+
+def _text_part(text: str) -> dict:
+    """构造 output_text 内容分片对象。"""
+    return {"type": "output_text", "text": text, "annotations": []}
+
+
+def _message_item(item_id: str, text: str, status: str) -> dict:
+    """构造 message 输出项对象（非流式与流式 completed 共用，保证结构一致）。"""
+    return {
+        "id": item_id,
+        "type": "message",
+        "status": status,
+        "role": "assistant",
+        "content": [_text_part(text)] if status == "completed" else [],
+    }
+
+
+def _function_call_item(tc_id: str, name: str, arguments: str) -> dict:
+    """构造 function_call 输出项对象。"""
+    return {
+        "id": tc_id,
+        "type": "function_call",
+        "status": "completed",
+        "call_id": tc_id,
+        "name": name,
+        "arguments": arguments,
+    }
+
+
+def _response_object(
+    response_id: str,
+    created_at: int,
+    model: str,
+    status: str,
+    output: list[dict] | None = None,
+    usage: Usage | None = None,
+    error: dict | None = None,
+) -> dict:
+    """构造完整 response 对象（completed 帧内与非流式响应共用同一结构）。"""
+    return {
+        "id": response_id,
+        "object": "realtime.response",
+        "created_at": created_at,
+        "status": status,
+        "model": model,
+        "output": output or [],
+        "usage": _usage_obj(usage) if usage else None,
+        "error": error,
+    }
+
+
+def from_domain(result: AssistantResult, response_id: str = "resp-gw") -> dict:
+    """领域聚合结果 → Responses 非流式 response 对象（结构与 completed 帧内一致）。"""
+    message = result.message
+    item_id = f"{response_id}-msg"
+    output: list[dict] = []
+    text = message.content if isinstance(message.content, str) else ""
+    if text:
+        output.append(_message_item(item_id, text, "completed"))
+    for tc in (message.tool_calls or []):
+        output.append(_function_call_item(tc.id, tc.name, tc.arguments))
+    return _response_object(
+        response_id=response_id,
+        created_at=int(time.time()),
+        model=result.resolved_model,
+        status="completed",
+        output=output,
+        usage=result.usage,
+    )
+
+
+async def to_sse(
+    stream: AsyncIterator[StreamEvent],
+    *,
+    response_id: str = "resp-gw",
+) -> AsyncIterator[str]:
+    """领域事件流 → Responses 事件 SSE 状态机。
+
+    帧序列：created → output_item.added → content_part.added → 增量帧
+    → output_text.done → content_part.done → output_item.done → completed。
+    UsageEvent 不发帧（缓存并入 completed）；Notice 编码为 SSE 注释行；
+    ErrorEvent 发 failed 帧后终止（detail/内部信息不外发）。
+    """
+    created_at = int(time.time())
+    item_id = f"{response_id}-msg"
+    model = ""
+    text_parts: list[str] = []
+    usage: Usage | None = None
+
+    def _frame(payload: dict) -> str:
+        """单帧编码：data 行 + 空行。"""
+        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    async for event in stream:
+        if isinstance(event, MessageStart):
+            model = event.resolved_model
+            yield _frame({
+                "type": "response.created",
+                "response": _response_object(response_id, created_at, model, "in_progress"),
+            })
+            yield _frame({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": _message_item(item_id, "", "in_progress"),
+            })
+            yield _frame({
+                "type": "response.content_part.added",
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "part": _text_part(""),
+            })
+        elif isinstance(event, ContentDelta):
+            text_parts.append(event.text)
+            yield _frame({
+                "type": "response.output_text.delta",
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "delta": event.text,
+            })
+        elif isinstance(event, ToolCallDelta):
+            yield _frame({
+                "type": "response.function_call_arguments.delta",
+                "item_id": event.id or "",
+                "output_index": event.index,
+                "delta": event.arguments_delta,
+            })
+        elif isinstance(event, UsageEvent):
+            usage = event.usage  # 缓存：不发帧，并入 completed
+        elif isinstance(event, Notice):
+            # 通知编码为 SSE 注释行：标准 SDK 完全无感，自有调用方解析原始流做"正在重试"提示
+            payload = json.dumps(
+                {"type": "notice", "reason": event.reason, "attempt": event.attempt},
+                ensure_ascii=False,
+            )
+            yield f": {payload}\n\n"
+        elif isinstance(event, Done):
+            full_text = "".join(text_parts)
+            yield _frame({
+                "type": "response.output_text.done",
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "text": full_text,
+            })
+            yield _frame({
+                "type": "response.content_part.done",
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "part": _text_part(full_text),
+            })
+            yield _frame({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": _message_item(item_id, full_text, "completed"),
+            })
+            yield _frame({
+                "type": "response.completed",
+                "response": _response_object(
+                    response_id, created_at, model, "completed",
+                    output=[_message_item(item_id, full_text, "completed")],
+                    usage=usage,
+                ),
+            })
+        elif isinstance(event, ErrorEvent):
+            # 流式中途失败：failed 帧后终止，不重试不 fallback；detail/内部信息不外发
+            yield _frame({
+                "type": "response.failed",
+                "response": _response_object(
+                    response_id, created_at, model, "failed",
+                    error={"code": event.code, "message": event.message},
+                ),
+            })
+            return

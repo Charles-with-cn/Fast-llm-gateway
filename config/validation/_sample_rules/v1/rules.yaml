@@ -1,0 +1,10 @@
+# 示例规则集：下划线前缀目录，启动加载时被跳过（不注册）
+name: _sample_rules
+version: v1
+rules:
+  - id: sample_enum
+    type: enum                 # 提取值必须属于 values 集合
+    path: verdict
+    params:
+      values: [yes, no]
+    on_fail: audit_only

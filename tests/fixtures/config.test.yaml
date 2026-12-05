@@ -1,0 +1,36 @@
+# 测试配置：双假供应商端点 + 两个别名（普通 / 结构化修复）
+providers:
+  - name: fake-a
+    base_url: http://fake-a
+    api_key_env: FAKE_A_KEY
+    endpoints:
+      - model: model-x
+        active: true
+        priority: 10
+        prices:
+          - { effective_from: 2025-01-01, input_per_1m: 0.15, output_per_1m: 0.60 }
+          - { effective_from: 2026-01-01, input_per_1m: 0.10, output_per_1m: 0.40 }
+  - name: fake-b
+    base_url: http://fake-b
+    api_key_env: FAKE_B_KEY
+    endpoints:
+      - model: model-y
+        active: true
+        priority: 5
+        prices:
+          - { effective_from: 2025-01-01, input_per_1m: 0.50, output_per_1m: 0.50 }
+
+aliases:
+  agent-fast:
+    primary: fake-a/model-x
+    fallbacks: [fake-b/model-y]
+    retry: { max_attempts: 3, backoff: exponential, base_delay: 0.5, retry_on: [L1, L2] }
+  agent-structured:
+    primary: fake-a/model-x
+    fallbacks: []
+    repair: { enabled: true, max_attempts: 2 }
+  agent-moderated:
+    primary: fake-a/model-x
+    fallbacks: []
+    semantic_rules:                # L4 业务规则集绑定（ticket_rules@v1）
+      - { name: ticket_rules, version: v1 }

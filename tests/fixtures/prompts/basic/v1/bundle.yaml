@@ -1,0 +1,16 @@
+# 测试基础模板：必填变量 user_input（maxLength 4000），context 预算 8000
+name: basic
+version: v1
+description: 测试基础模板
+templates:
+  system: system.jinja2
+  user: user.jinja2
+input_schema:
+  type: object
+  properties:
+    user_input: { type: string, maxLength: 4000 }
+  required: [user_input]
+output_schema: null
+few_shot: []
+tools: []
+max_context_tokens: 8000

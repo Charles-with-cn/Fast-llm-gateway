@@ -1,0 +1,18 @@
+# 测试规则集：工单审核输出校验
+# - verdict_enum：输出必须严格等于 APPROVED/REJECTED 之一，违规截断（422 / 流式终止）
+# - verdict_with_score：审计用——理想输出带置信度分数，不满足仅记审计不放行拦截
+name: ticket_rules
+version: v1
+rules:
+  - id: verdict_enum
+    type: closed_enum          # 封闭枚举：含任何额外文本即违规
+    path: null                 # 全文即值
+    params:
+      values: [APPROVED, REJECTED]
+    on_fail: truncate          # 截断：非流式 422 / 流式 ErrorEvent 终止
+  - id: verdict_with_score
+    type: regex                # 审计用：全串匹配 "APPROVED|REJECTED score:<数字>"
+    path: null
+    params:
+      pattern: "(APPROVED|REJECTED) score:\\d+"
+    on_fail: audit_only        # 仅审计：违规明细进 Trace，内容放行

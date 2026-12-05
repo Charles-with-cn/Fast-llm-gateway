@@ -1,0 +1,40 @@
+# Fast-llm-Gateway 配置：Provider/端点/别名/能力矩阵/路由策略
+# 密钥通过环境变量注入（api_key_env 指定变量名），不写入本文件
+providers:
+  - name: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    timeout: 60
+    capabilities:                      # provider 级默认能力（端点继承/覆盖）
+      api_shapes: [chat_completions, responses]
+      token_param: max_completion_tokens
+    endpoints:
+      - model: gpt-4o-mini
+        active: true                   # Eval 结论的唯一开关
+        priority: 10
+        prices:                        # 按 effective_from 升序的历史价格表
+          - effective_from: 2025-01-01
+            input_per_1m: 0.15
+            output_per_1m: 0.60
+            cached_input_per_1m: 0.075 # 缓存命中输入价
+        capabilities:
+          vision: true
+          json_schema: native
+          context_window: 128000
+
+aliases:
+  agent-default:
+    primary: openai/gpt-4o-mini
+    fallbacks: []
+    retry: { max_attempts: 3, backoff: exponential, base_delay: 0.5, retry_on: [L1, L2] }
+    budget: { total_timeout: 120, attempt_timeout: 60, ttft_timeout: 15 }
+    routing: { priority: 0.4, cost: 0.3, health: 0.2, latency: 0.1 }  # 评分权重，总和须为 1
+    semantic_rules: []
+
+health:
+  window_size: 50
+  failure_threshold: 5
+  cooldown_seconds: 30
+  half_open_probes: 1
+
+rate_limit_rpm: 60

@@ -1,0 +1,11 @@
+{
+  "python.defaultInterpreterPath": ".venv\\Scripts\\python.exe",
+  "editor.unicodeHighlight.allowedLocales": {
+    "zh-hans": true
+  },
+  "python.testing.pytestArgs": [
+    "tests"
+  ],
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestEnabled": true
+}

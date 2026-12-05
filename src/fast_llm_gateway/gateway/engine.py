@@ -1,0 +1,567 @@
+"""Gateway 门面：编排 Router + 重试 + fallback + 健康反馈 + 结构化修复 + 许可控制 + Trace/指标采集。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import date
+from typing import AsyncIterator, Protocol
+
+from ..audit.cost import compute_cost
+from ..audit.logger import AttemptRecord, AuditLogger, TraceRecord
+from ..audit.metrics import observe_call
+from ..audit.timing import CallTimer
+from ..core.config import GatewayConfig, RepairCfg
+from ..domain.errors import ERROR_HTTP_MAP, DomainError, ErrorCode, Layer, Stage
+from ..domain.events import (
+    ContentDelta,
+    Done,
+    ErrorEvent,
+    MessageStart,
+    Notice,
+    StreamEvent,
+    TerminalState,
+    ToolCallDelta,
+    UsageEvent,
+)
+from ..domain.messages import (
+    AssistantResult,
+    ChatRequest,
+    Message,
+    ResponseFormat,
+    ResponsesRequest,
+    Role,
+    Usage,
+)
+from ..middleware.rate_limit import AdmissionControl
+from ..providers.base import collect
+from ..validation.semantic import SemanticValidator
+from ..providers.registry import EndpointEntry, EndpointRegistry
+from .fallback import FallbackChain
+from .health import HealthTracker
+from .retry import RequestBudget, RetryExecutor
+from .router import DomainRequest, Router
+from .streaming import StreamTerminal, gate_stream
+
+logger = logging.getLogger(__name__)
+
+# 修复提示词固定模板：只注入 Schema 与校验错误摘要，不泄露路由策略与内部信息
+REPAIR_TEMPLATE = (
+    "The previous response failed JSON schema validation.\n"
+    "Schema: {schema}\n"
+    "Error: {error}\n"
+    "Return only a corrected JSON object."
+)
+
+
+class StructuredValidator(Protocol):
+    """结构化输出本地校验协议（validation/semantic 模块落地后替换为完整实现）。
+
+    返回 None 表示通过，否则返回校验错误摘要（注入修复模板）。
+    """
+
+    def validate(self, content: str, response_format: ResponseFormat | None) -> str | None:
+        """本地校验结构化输出，返回错误摘要或 None。"""
+        ...
+
+
+class JsonSchemaValidator:
+    """jsonschema 库本地校验：第二层保证，供应商的 Schema 保证不等于应用层安全。"""
+
+    def validate(self, content: str, response_format: ResponseFormat | None) -> str | None:
+        """按声明的 JSON Schema 校验输出，返回错误摘要或 None。"""
+        if response_format is None or response_format.type != "json_schema" or not response_format.json_schema:
+            return None
+        try:
+            data = json.loads(_extract_json(content))
+        except json.JSONDecodeError as exc:
+            return f"invalid JSON: {exc}"
+        import jsonschema  # 延迟 import：未启用结构化输出的部署不强制该依赖
+
+        # json_schema 结构为 {name, schema, strict}，取内层 schema 作为校验依据
+        schema = response_format.json_schema.get("schema", response_format.json_schema)
+        try:
+            jsonschema.validate(data, schema)
+        except jsonschema.ValidationError as exc:
+            return exc.message
+        return None
+
+
+def _extract_json(content: str) -> str:
+    """最小 JSON 提取：剥离 Markdown code fence 后再解析。
+
+    只做确定性剥离（```json ... ``` 围栏），不做任意修复；
+    提取失败原样返回，交给 json.loads 判定并进入修复链路。
+    """
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        lines = lines[1:]  # 去掉开头围栏行（```json / ```）
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]  # 去掉结尾围栏行
+        return "\n".join(lines).strip()
+    return content
+
+
+class GatewayEngine:
+    """Gateway 门面实现：路由决策驱动的 fallback 链 × 重试循环 + 结构化修复 + 可观测性。"""
+
+    def __init__(
+        self,
+        cfg: GatewayConfig,
+        registry: EndpointRegistry,
+        router: Router,
+        health: HealthTracker,
+        audit: AuditLogger,
+        admission: AdmissionControl,
+        validator: StructuredValidator | None = None,
+        semantic: SemanticValidator | None = None,
+    ) -> None:
+        self._cfg = cfg
+        self._registry = registry
+        self._router = router
+        self._health = health
+        self._audit = audit
+        self._admission = admission
+        self._validator = validator or JsonSchemaValidator()
+        self._semantic = semantic  # L4 业务规则校验器（None 表示未启用）
+
+    @property
+    def health_tracker(self) -> HealthTracker:
+        """健康追踪器访问口：探测器装配与 /health/providers 快照使用。"""
+        return self._health
+
+    def health_snapshot(self) -> list[dict]:
+        """全端点健康快照（/health/providers 出口）。"""
+        return self._health.snapshot()
+
+    async def chat(
+        self,
+        req: ChatRequest,
+        run_id: str | None = None,
+        step_id: str | None = None,
+        prompt_info: dict | None = None,
+        tenant_key: str = "default",
+        tenant_rpm: int | None = None,
+    ) -> AssistantResult:
+        """Chat 形态非流式调用：非流式 = 事件流的聚合形态；结构化输出先校验再交付。"""
+        result = await collect(self.chat_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
+        if req.response_format and self._needs_repair(req, result):
+            result = await self._repair_loop(req, result)
+        return result
+
+    def chat_stream(
+        self,
+        req: ChatRequest,
+        run_id: str | None = None,
+        step_id: str | None = None,
+        prompt_info: dict | None = None,
+        tenant_key: str = "default",
+        tenant_rpm: int | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Chat 形态流式调用。"""
+        return self._run(req, "chat", run_id, step_id, prompt_info, tenant_key, tenant_rpm)
+
+    def responses_stream(
+        self,
+        req: ResponsesRequest,
+        run_id: str | None = None,
+        step_id: str | None = None,
+        prompt_info: dict | None = None,
+        tenant_key: str = "default",
+        tenant_rpm: int | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Responses 形态流式调用。"""
+        return self._run(req, "responses", run_id, step_id, prompt_info, tenant_key, tenant_rpm)
+
+    async def responses(
+        self,
+        req: ResponsesRequest,
+        run_id: str | None = None,
+        step_id: str | None = None,
+        prompt_info: dict | None = None,
+        tenant_key: str = "default",
+        tenant_rpm: int | None = None,
+    ) -> AssistantResult:
+        """Responses 形态非流式调用：事件流的聚合形态（复用统一执行器，不新增业务逻辑）。"""
+        return await collect(self.responses_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
+
+    async def _safe_audit(self, coro) -> None:  # type: ignore[no-untyped-def]
+        """Trace 异常隔离：审计写入失败降级为 warning，绝不传播到请求链路，防止成功调用因可观测性故障变 500。"""
+        try:
+            await coro
+        except Exception:
+            logger.warning("audit write failed", exc_info=True)
+
+    def _needs_repair(self, req: ChatRequest, result: AssistantResult) -> bool:
+        """判断结果是否需要修复：结构化请求且本地 Schema 校验未通过。"""
+        if not isinstance(result.message.content, str):
+            return False
+        return self._validator.validate(result.message.content, req.response_format) is not None
+
+    async def _repair_loop(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
+        """非流式修复：有限次数、共享请求预算、修复后重新校验；耗尽或未启用时返回明确错误，绝不退回未经校验的内容。"""
+        repair_cfg = self._cfg.aliases[req.requested_model].repair
+        if not repair_cfg.enabled:
+            raise self._schema_error(req)
+        for attempt in range(1, repair_cfg.max_attempts + 1):
+            repair_req = self._build_repair_request(req, result, attempt)
+            result = await collect(self._run(repair_req, "chat", None, None, None))
+            if not self._needs_repair(req, result):
+                return result
+        raise self._schema_error(req)
+
+    def _build_repair_request(self, req: ChatRequest, bad: AssistantResult, attempt: int) -> ChatRequest:
+        """构造修复请求：新 call_id（{原id}-repair-{N}）关联原调用，修复消息 = 原消息 + 错误输出 + 模板化修复指令。"""
+        fmt = req.response_format
+        bad_content = bad.message.content if isinstance(bad.message.content, str) else ""
+        error = self._validator.validate(bad_content, fmt) or "unknown validation error"
+        return req.model_copy(update={
+            "request_id": f"{req.request_id}-repair-{attempt}",
+            "messages": [
+                *req.messages,
+                bad.message,
+                Message(role=Role.USER, content=REPAIR_TEMPLATE.format(
+                    schema=json.dumps(fmt.json_schema, ensure_ascii=False) if fmt and fmt.json_schema else "{}",
+                    error=error,
+                )),
+            ],
+        })
+
+    def _schema_error(self, req: ChatRequest) -> DomainError:
+        """生成修复耗尽/未启用时的明确错误（schema_violation）。"""
+        return DomainError(
+            ErrorCode.SCHEMA_VIOLATION,
+            f"Output for alias '{req.requested_model}' violated the declared JSON schema and repair was not possible.",
+            layer=Layer.SEMANTIC,
+        )
+
+    async def _repair_text(self, req: ChatRequest, bad_text: str, repair_cfg: RepairCfg) -> str | None:
+        """流式路径的结构化修复：以聚合文本构造修复请求，非流式重试并重新校验，全部失败返回 None。"""
+        for attempt in range(1, repair_cfg.max_attempts + 1):
+            bad_result = AssistantResult(
+                message=Message(role=Role.ASSISTANT, content=bad_text),
+                finish_reason="stop",
+                resolved_model="",
+            )
+            repair_req = self._build_repair_request(req, bad_result, attempt)
+            try:
+                result = await collect(self._run(repair_req, "chat", None, None, None))
+            except DomainError:
+                return None  # 修复调用本身失败：不再嵌套重试，直接判修复失败
+            content = result.message.content
+            if isinstance(content, str):
+                if self._validator.validate(content, req.response_format) is None:
+                    return content
+                bad_text = content  # 仍未通过：以最新输出继续下一轮修复
+        return None
+
+    async def _record_trace(
+        self,
+        *,
+        req: DomainRequest,
+        entry: EndpointEntry,
+        timer: CallTimer,
+        terminal: StreamTerminal,
+        usage: Usage | None,
+        finish_reason: str | None,
+        validation_state: str,
+        err_code: str | None,
+        provider_request_id: str | None,
+        retry_count: int,
+        chain: FallbackChain,
+        content: str | None,
+        run_id: str | None,
+        step_id: str | None,
+        prompt_info: dict | None,
+        semantic_ruleset: str | None = None,
+        semantic_violations: str | None = None,
+    ) -> None:
+        """组装并写入一次端点调用的 Trace 与指标（写入失败不传播，防止成功调用变 500）。"""
+        breakdown = timer.breakdown()
+        cost = compute_cost(usage, entry.prices, date.today())
+        status = "success" if terminal.state is TerminalState.COMPLETED else "error"
+        trace = TraceRecord(
+            call_id=req.request_id,
+            run_id=run_id,
+            step_id=step_id,
+            requested_model=req.requested_model,
+            provider=entry.provider.name,
+            resolved_model=entry.id,
+            prompt_name=(prompt_info or {}).get("name"),
+            prompt_version=(prompt_info or {}).get("version"),
+            prompt_hash=(prompt_info or {}).get("hash"),
+            usage=usage.model_dump() if usage else None,
+            latency_breakdown=breakdown,
+            retry_count=retry_count,
+            fallback_chain=list(chain.walked),
+            finish_reason=finish_reason,
+            terminal_state=terminal.state.value if terminal.state else "failed",
+            output_validation=validation_state,
+            error_code=err_code,
+            error_http_status=ERROR_HTTP_MAP[ErrorCode(err_code)][0] if err_code else None,
+            provider_request_id=provider_request_id,
+            cost=cost,
+            content=self._audit.sanitize(content),
+            semantic_ruleset=semantic_ruleset,
+            semantic_violations=semantic_violations,
+        )
+        await self._audit.record(trace)
+        try:
+            observe_call(
+                alias=req.requested_model,
+                provider=entry.provider.name,
+                status=status,
+                error_code=err_code or "",
+                ttft_ms=breakdown["time_to_first_token_ms"] or None,
+                total_ms=breakdown["total_ms"] or None,
+                cost=cost.total_cost if cost else None,
+            )
+        except Exception:
+            logger.warning("metrics observe failed", exc_info=True)
+
+    async def _run(
+        self,
+        req: DomainRequest,
+        shape: str,
+        run_id: str | None = None,
+        step_id: str | None = None,
+        prompt_info: dict | None = None,
+        tenant_key: str = "default",
+        tenant_rpm: int | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """核心编排：fallback 链 × 重试循环，首个内容事件成功输出前的失败均可 fallback；全程 Trace/指标采集。"""
+        timer = CallTimer()
+        timer.mark("route_start")
+        decision, alias = self._router.resolve(req)
+        timer.mark("route_end")
+        await self._router.record(decision)
+
+        # 租户标识来自鉴权层（request.state.tenant_key / tenant_rpm），未鉴权时为 default
+        slot = self._admission.acquire(
+            tenant_key=tenant_key,
+            alias=req.requested_model,
+            provider=None,
+            tenant_rpm=tenant_rpm,
+        )
+        try:
+            budget = RequestBudget(alias.budget)
+            chain = FallbackChain(decision)
+            last_err: DomainError | None = None
+            accumulated: list[str] = []  # 已流出内容累积：中途失败时落审计，保证用户所见与 Trace 一致
+            attempt_seq = 0              # 尝试序号：fallback 链全局累计
+
+            while (endpoint_id := chain.next()) is not None:
+                entry = self._registry.get(endpoint_id)
+                retry = RetryExecutor(alias.retry, budget)
+                attempt = 1
+                recorded_success = False
+                terminal = StreamTerminal()          # 每端点独立终态机，Trace 以最终状态为准
+                provider_request_id: str | None = None
+                last_usage: Usage | None = None
+                finish_reason: str | None = None
+                validation_state = "skipped"         # 结构化校验结果：passed / failed / skipped
+                err_code: str | None = None
+                text_parts: list[str] = []           # 本端点聚合输出文本（结构化校验用）
+                semantic_ruleset: str | None = None      # L4 规则集引用（name@version#hash）
+                semantic_violations: str | None = None   # L4 违规摘要 JSON
+                try:
+                    while True:
+                        attempt_seq += 1
+                        attempt_started = time.monotonic()
+                        ttft_box: list[float] = []  # on_ttft 回调的传出通道
+                        provider_slot = None        # 供应商槽按尝试粒度持有
+
+                        def on_ttft(ms: float) -> None:
+                            """TTFT 回调：传出毫秒值并打点 first_token。"""
+                            ttft_box.append(ms)
+                            timer.mark("first_token")
+
+                        try:
+                            # 供应商槽按尝试粒度获取：全局/租户槽由外层持有，此处不重复计数
+                            provider_slot = self._admission.acquire_provider(entry.provider.name)
+                            if shape == "chat":
+                                assert isinstance(req, ChatRequest)
+                                raw_stream = entry.adapter.chat_stream(req)
+                            else:
+                                assert isinstance(req, ResponsesRequest)
+                                raw_stream = entry.adapter.responses_stream(req)
+                            stream = gate_stream(
+                                raw_stream,
+                                alias.budget.ttft_timeout,
+                                terminal,
+                                on_ttft=on_ttft,
+                            )
+                            attempt_parts: list[str] = []
+                            async for event in stream:
+                                if isinstance(event, MessageStart):
+                                    provider_request_id = event.provider_request_id
+                                    timer.mark("headers")  # headers 以首个事件到达时刻近似
+                                elif isinstance(event, ContentDelta):
+                                    attempt_parts.append(event.text)
+                                    accumulated.append(event.text)
+                                elif isinstance(event, UsageEvent):
+                                    last_usage = event.usage
+                                elif isinstance(event, Done):
+                                    finish_reason = event.finish_reason
+                                # 首个内容事件到达即记健康成功（每端点只记一次）
+                                if isinstance(event, (ContentDelta, ToolCallDelta)) and not recorded_success:
+                                    self._health.record_result(
+                                        endpoint_id, True, ttft_box[0] if ttft_box else None
+                                    )
+                                    recorded_success = True
+                                yield event
+                            timer.mark("done")
+                            text_parts = attempt_parts
+
+                            # 流正常结束：结构化输出做本地校验，失败且启用修复时网关自治修复
+                            # 仅流式请求做行内修复（非流式可缓存聚合结果，由 chat() 的 _repair_loop 干净重试）
+                            if (
+                                terminal.state is TerminalState.COMPLETED
+                                and shape == "chat"
+                                and getattr(req, "response_format", None)
+                                and getattr(req, "stream", False)
+                            ):
+                                assert isinstance(req, ChatRequest)
+                                repair_cfg = self._cfg.aliases[req.requested_model].repair
+                                full_text = "".join(text_parts)
+                                if self._validator.validate(full_text, req.response_format) is None:
+                                    validation_state = "passed"
+                                elif repair_cfg.enabled:
+                                    yield Notice(reason="schema_repair", attempt=1)   # 先发通知，客户端丢弃此前累积内容
+                                    repaired = await self._repair_text(req, full_text, repair_cfg)
+                                    if repaired is not None:
+                                        validation_state = "passed"
+                                        text_parts = [repaired]
+                                        yield ContentDelta(text=repaired)
+                                    else:
+                                        validation_state = "failed"
+                                        err_code = ErrorCode.SCHEMA_VIOLATION.value
+                                        yield ErrorEvent(
+                                            code=ErrorCode.SCHEMA_VIOLATION.value,
+                                            message=f"Output for alias '{req.requested_model}' violated the declared JSON schema and repair was exhausted.",
+                                            layer=Layer.SEMANTIC.value,
+                                        )
+                                        terminal.transition(TerminalState.FAILED, "schema_violation")
+                                else:
+                                    validation_state = "failed"
+                                    err_code = ErrorCode.SCHEMA_VIOLATION.value
+                            # L4 业务规则校验：结构化校验之后、终态迁移之前。
+                            # 非流式抛出拒绝（不可重试/fallback），流式发 ErrorEvent 终止
+                            # （内容已流出不撤回、不重试、不拼接）；audit_only 仅记 Trace 放行。
+                            if (
+                                terminal.state is TerminalState.COMPLETED
+                                and shape == "chat"
+                                and isinstance(req, ChatRequest)
+                                and self._semantic is not None
+                                and self._cfg.aliases[req.requested_model].semantic_rules
+                            ):
+                                violations = self._semantic.validate(
+                                    "".join(text_parts),
+                                    self._cfg.aliases[req.requested_model].semantic_rules,
+                                )
+                                if violations:
+                                    semantic_ruleset = violations[0].ruleset
+                                    semantic_violations = json.dumps(
+                                        [
+                                            {"rule_id": v.rule_id, "type": v.type, "summary": v.summary}
+                                            for v in violations
+                                        ],
+                                        ensure_ascii=False,
+                                    )
+                                    if any(v.on_fail == "truncate" for v in violations):
+                                        err_code = ErrorCode.BUSINESS_RULE_VIOLATION.value
+                                        validation_state = "failed"
+                                        if req.stream:
+                                            yield ErrorEvent(
+                                                code=ErrorCode.BUSINESS_RULE_VIOLATION.value,
+                                                message="Output violates business rules",
+                                                layer=Layer.SEMANTIC.value,
+                                            )
+                                            terminal.transition(
+                                                TerminalState.FAILED, "business_rule_violation"
+                                            )
+                                        else:
+                                            raise DomainError(
+                                                ErrorCode.BUSINESS_RULE_VIOLATION,
+                                                "Output violates business rules",
+                                                layer=Layer.SEMANTIC,
+                                                stage=Stage.VALIDATE_OUTPUT,
+                                                detail={
+                                                    "violations": [
+                                                        v.summary for v in violations
+                                                    ]
+                                                },
+                                            )
+                            # 成功跳：记录尝试明细后结束
+                            await self._audit.record_attempt(AttemptRecord(
+                                call_id=req.request_id,
+                                attempt_no=attempt_seq,
+                                provider=entry.provider.name,
+                                model=entry.model,
+                                latency_ms=int((time.monotonic() - attempt_started) * 1000),
+                            ))
+                            return  # 流正常结束
+                        except DomainError as err:
+                            err_code = err.code.value
+                            last_err = err
+                            self._health.record_result(endpoint_id, False)
+                            # 失败跳：记录尝试明细（层级 + 错误码）
+                            await self._audit.record_attempt(AttemptRecord(
+                                call_id=req.request_id,
+                                attempt_no=attempt_seq,
+                                provider=entry.provider.name,
+                                model=entry.model,
+                                layer_failed=err.layer.value,
+                                error_code=err.code.value,
+                                latency_ms=int((time.monotonic() - attempt_started) * 1000),
+                            ))
+                            if retry.should_retry(err, attempt):
+                                delay = retry.next_delay(attempt, err)  # 退避按当前失败序号计算，与预算检查口径一致
+                                attempt += 1
+                                await asyncio.sleep(delay)
+                                continue
+                            if err.fallbackable:
+                                break  # 换链上下一端点
+                            raise
+                        finally:
+                            if provider_slot is not None:
+                                provider_slot.release()  # 供应商槽按尝试粒度持有，尝试结束即释放
+                finally:
+                    # 统一出口：无论成功/失败/fallback，本端点的 Trace 与指标必落一份
+                    await self._record_trace(
+                        req=req,
+                        entry=entry,
+                        timer=timer,
+                        terminal=terminal,
+                        usage=last_usage,
+                        finish_reason=finish_reason,
+                        validation_state=validation_state,
+                        err_code=err_code,
+                        provider_request_id=provider_request_id,
+                        retry_count=attempt - 1,
+                        chain=chain,
+                        content="".join(accumulated) if accumulated else None,
+                        run_id=run_id,
+                        step_id=step_id,
+                        prompt_info=prompt_info,
+                        semantic_ruleset=semantic_ruleset,
+                        semantic_violations=semantic_violations,
+                    )
+
+            # 链耗尽：重试与 fallback 全部失败
+            raise DomainError(
+                ErrorCode.ALL_PROVIDERS_EXHAUSTED,
+                f"All endpoints exhausted for alias '{req.requested_model}'.",
+                layer=Layer.PROVIDER,
+                detail={
+                    "fallback_chain": chain.walked,
+                    "last_error": (
+                        {"code": last_err.code.value, "message": last_err.message}
+                        if last_err else None
+                    ),
+                },
+            )
+        finally:
+            slot.release()  # 并发槽生命周期 = 整个流

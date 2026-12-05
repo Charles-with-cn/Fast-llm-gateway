@@ -1,0 +1,18 @@
+# 示例 Bundle：仅演示 bundle.yaml 字段格式，非业务模板；_ 开头目录不会被注册
+name: _example
+version: v1
+description: 格式演示样例
+templates:
+  system: system.jinja2
+  user: user.jinja2
+input_schema:
+  type: object
+  properties:
+    user_input: { type: string, maxLength: 4000 }
+  required: [user_input]
+output_schema: null
+few_shot: []
+tools: []
+default_model: agent-default     # 参考元数据，不强制
+max_context_tokens: 8000
+eval_set: null
