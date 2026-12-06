@@ -19,6 +19,7 @@ dependencies = [
     "jinja2>=3.1",           # Prompt 模板沙箱渲染
     "jsonschema>=4.21",      # 业务输出 Schema / 输入变量运行时校验
     "prometheus-client>=0.20",  # Prometheus 指标出口
+    "python-dotenv>=1.0",     # .env 自动加载（开发便利，真实环境变量优先）
 ]
 
 # 可选依赖分组：按需安装，不进默认环境

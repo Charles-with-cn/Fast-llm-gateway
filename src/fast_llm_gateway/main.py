@@ -1,6 +1,13 @@
 """FastAPI 应用入口：装配路由、异常处理器、生命周期与 request_id 中间件。"""
 from __future__ import annotations
 
+from dotenv import load_dotenv
+
+# .env 自动加载（开发便利）：必须早于一切 os.environ 读取。
+# override=False：.env 是兜底默认值，真实环境变量永远优先——生产机密不被本地文件顶替；
+# 文件不存在时静默跳过。
+load_dotenv()
+
 import uuid
 from contextlib import asynccontextmanager
 

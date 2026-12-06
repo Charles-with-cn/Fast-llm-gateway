@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：28 个测试文件，161 个测试方法，全部通过。
+当前规模：29 个测试文件，164 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -169,3 +169,6 @@
 | 159 | tests/unit/test_prober.py | test_probe_produces_no_audit | 资源边界 | 探测后审计 repo 三类记录全空 |
 | 160 | tests/integration/test_health_api.py | test_providers_snapshot_structure | 快照结构 | 成功调用后端点 healthy/score=1.0；探测元数据为 null |
 | 161 | tests/integration/test_health_api.py | test_providers_snapshot_reflects_circuit | 熔断反映 | 连续失败后双端点 status=circuit_open、score=0.0 |
+| 162 | tests/unit/test_dotenv_loading.py | test_env_file_loaded | .env 加载生效 | tmp .env 写入后 load_dotenv 返回 True 且变量进入 os.environ |
+| 163 | tests/unit/test_dotenv_loading.py | test_real_env_takes_precedence | 真实 env 优先 | 同名变量已存在时 .env 值不覆盖（override=False） |
+| 164 | tests/unit/test_dotenv_loading.py | test_missing_env_file_silent | 缺文件静默 | load_dotenv 返回 False 不报错，变量不注入 |

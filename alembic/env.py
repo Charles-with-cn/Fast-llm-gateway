@@ -1,6 +1,12 @@
 """Alembic 环境：异步模式，URL 读 DATABASE_URL 环境变量，元数据取 storage.models.Base。"""
 from __future__ import annotations
 
+from dotenv import load_dotenv
+
+# .env 自动加载：Alembic CLI 是独立进程，不经过应用入口，需自行加载；
+# override=False——真实环境变量优先，文件不存在静默跳过。
+load_dotenv()
+
 import asyncio
 import os
 from logging.config import fileConfig

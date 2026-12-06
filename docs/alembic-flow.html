@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alembic 执行流程图</title>
+<style>
+  :root{
+    --c-human:#64748b; --c-cli:#2563eb; --c-mig:#7c3aed; --c-db:#0e7490;
+    --c-app:#059669; --c-note:#b45309;
+    --bg:#f8fafc; --line:#cbd5e1;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);
+       color:#1e293b;line-height:1.6;padding:32px;max-width:900px;margin:0 auto}
+  h1{font-size:22px;margin-bottom:6px}
+  .sub{color:#64748b;margin-bottom:20px;font-size:14px}
+  h2{font-size:16px;margin:26px 0 12px;padding-left:10px;border-left:4px solid var(--c-cli)}
+  .lane{display:flex;flex-direction:column;align-items:center}
+  .node{min-width:300px;max-width:640px;padding:10px 16px;border-radius:8px;
+        border:1.5px solid var(--line);background:#fff;text-align:center;
+        font-size:14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+  .node b{display:block;font-size:13px}
+  .node small{color:#64748b;display:block;font-size:12px}
+  .arrow{width:2px;height:22px;background:var(--line);position:relative}
+  .arrow::after{content:"";position:absolute;bottom:-6px;left:-4px;
+    border:5px solid transparent;border-top-color:var(--line)}
+  .human{border-color:var(--c-human);background:#f1f5f9}
+  .cli{border-color:var(--c-cli);background:#eff6ff}
+  .mig{border-color:var(--c-mig);background:#f5f3ff}
+  .db{border-color:var(--c-db);background:#ecfeff}
+  .app{border-color:var(--c-app);background:#ecfdf5}
+  .note{border:1.5px dashed var(--c-note);background:#fffbeb;border-radius:8px;
+        padding:10px 16px;max-width:640px;font-size:13px;color:#92400e;margin-top:10px}
+  .divider{border:none;border-top:2px dashed var(--line);margin:28px 0}
+  .legend{margin-top:28px;padding:12px 16px;background:#fff;border:1px solid var(--line);
+          border-radius:8px;font-size:13px;color:#475569}
+  .legend span{margin-right:14px;white-space:nowrap}
+  code{background:#e2e8f0;padding:1px 5px;border-radius:4px;font-size:12px}
+</style>
+</head>
+<body>
+<h1>Alembic 执行流程图</h1>
+<p class="sub">Alembic 是独立 CLI 工具，由人工/部署流程显式执行，<b>不在 main.py 中调用</b>；应用进程只消费已存在的表。</p>
+
+<h2>一、迁移执行（人工 / 部署流程触发）</h2>
+<div class="lane">
+  <div class="node human"><b>开发者 / DBA / 部署流水线</b><small>执行 <code>alembic upgrade head</code>（首次部署或版本升级时）</small></div>
+  <div class="arrow"></div>
+  <div class="node cli"><b>alembic CLI 启动</b><small>读取 <code>alembic.ini</code>（脚本位置、日志配置）</small></div>
+  <div class="arrow"></div>
+  <div class="node cli"><b>env.py 装配</b><small>从环境变量读 <code>DATABASE_URL</code> → 创建异步 engine<br>target_metadata = storage.models.Base.metadata（模型即真相源）</small></div>
+  <div class="arrow"></div>
+  <div class="node db"><b>查询 alembic_version 表</b><small>确定当前数据库版本（首次为空）</small></div>
+  <div class="arrow"></div>
+  <div class="node mig"><b>加载并执行 versions/0001_initial.py</b><small>upgrade()：op.create_table × 5 + 索引<br>call_records / call_attempts / route_decisions / api_keys / idempotency_keys</small></div>
+  <div class="arrow"></div>
+  <div class="node db"><b>写入版本号 → 进程退出</b><small>alembic_version = 0001；迁移是一次性动作，执行完即结束</small></div>
+</div>
+<div class="note">
+  离线校验：<code>alembic upgrade head --sql</code> 只把 DDL 打印到 stdout（不连数据库、不落盘），用于审查建表语句。
+</div>
+
+<hr class="divider">
+
+<h2>二、应用启动（与 Alembic 无调用关系）</h2>
+<div class="lane">
+  <div class="node human"><b>运维</b><small>执行 <code>uvicorn fast_llm_gateway.main:app</code></small></div>
+  <div class="arrow"></div>
+  <div class="node app"><b>main.py lifespan startup</b><small>加载 config → 装配 Router/Engine/许可控制/Prompt 注册表/规则集注册表<br>（可选）启动 HealthProber 后台任务</small></div>
+  <div class="arrow"></div>
+  <div class="node app"><b>deps.py 检测 DATABASE_URL</b><small>已配置 → create_session_factory → PgAuditRepo 注入（消费已有表）<br>未配置 → repo=None 降级</small></div>
+  <div class="arrow"></div>
+  <div class="node app"><b>接收请求，正常服务</b><small>审计写入直接 INSERT 到已存在的五表</small></div>
+</div>
+<div class="note">
+  顺序约束：<b>先迁移、后启动</b>。若 DATABASE_URL 已配置但表不存在，审计写入会失败并降级为 warning（异常隔离设计：不影响请求链路，但审计数据丢失）——因此部署流程必须保证迁移先于应用启动。
+</div>
+
+<div class="legend">
+  <b>图例：</b>
+  <span>⬜ 灰=人工/部署</span><span>🔵 蓝=Alembic CLI</span><span>🟣 紫=迁移脚本</span>
+  <span>🩵 青=数据库</span><span>🟢 绿=应用进程</span>
+</div>
+</body>
+</html>

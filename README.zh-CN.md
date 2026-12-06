@@ -132,6 +132,8 @@ flowchart TD
 | `DATABASE_URL` | PostgreSQL 连接串（`postgresql+asyncpg://...`）。配置即启用：审计三写落库、api_keys 表 DB 鉴权、idempotency_keys 表幂等；未配置自动降级（审计仅日志、env 鉴权、内存幂等） |
 | `GATEWAY_ADMIN_KEY` | admin 密钥发放接口引导 Key（`X-Admin-Key` 头）；未配置时 `/admin/keys` 关闭（404），防裸奔 |
 
+**`.env` 自动加载：** 应用入口与 Alembic CLI 启动时均自动读取仓库根目录 `.env`（python-dotenv）。优先级链：**真实环境变量 > .env 文件 > 代码默认值**（.env 是兜底，环境变量是权威——生产机密不会被本地文件顶替）。`.env` 已被 `.gitignore` 排除，机密绝不入库；生产环境用部署平台注入真实环境变量。
+
 **迁移：**
 
 ```bash

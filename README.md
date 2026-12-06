@@ -132,6 +132,8 @@ Full-color version (lane colors + rejection branches + admin surface): [docs/gat
 | `DATABASE_URL` | PostgreSQL DSN (`postgresql+asyncpg://...`). When set: audit writes, DB-mode API key auth, PG idempotency. When absent: automatic fallback (audit skipped, env-based auth, in-memory idempotency) |
 | `GATEWAY_ADMIN_KEY` | Bootstrap key for admin issuance API (`X-Admin-Key` header); when unset, `/admin/keys` is closed (404) |
 
+**`.env` auto-loading:** the app entrypoint and Alembic CLI both auto-read the repo-root `.env` via python-dotenv. Precedence chain: **real environment variables > `.env` file > code defaults** (`.env` is a fallback; real env vars are authoritative — production secrets can never be overridden by a local file). `.env` is excluded by `.gitignore` and secrets never enter the repo; in production, inject real environment variables from the deploy platform instead.
+
 **Migrations:**
 
 ```bash
