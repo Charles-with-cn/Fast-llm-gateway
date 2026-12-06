@@ -31,8 +31,11 @@ FastAPI · Pydantic · httpx (async) · PostgreSQL (SQLAlchemy 2.0 async + async
 python -m venv .venv
 pip install -e ".[dev,tiktoken,storage]"
 
-# 2. 启动 PostgreSQL（Docker）
+# 2. 启动 PostgreSQL（Docker——首次启动自动创建 fast_llm_gateway 空库）
 docker compose -f deploy/docker-compose.yml up -d
+#   使用已有/外部 PostgreSQL？Alembic 不会创建数据库——
+#   请先手动创建空库，再执行后续迁移：
+#   psql -U postgres -c "CREATE DATABASE fast_llm_gateway;"
 
 # 3. 配置环境变量
 cp .env.example .env   # 然后填入取值，或直接导出：

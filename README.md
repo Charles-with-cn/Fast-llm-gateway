@@ -31,8 +31,11 @@ Run all commands from the **repository root** (where `alembic.ini` lives):
 python -m venv .venv
 pip install -e ".[dev,tiktoken,storage]"
 
-# 2. Start PostgreSQL (Docker)
+# 2. Start PostgreSQL (Docker — auto-creates the fast_llm_gateway database on first boot)
 docker compose -f deploy/docker-compose.yml up -d
+#   Using an existing/external PostgreSQL instead? Alembic never creates databases —
+#   create the empty database yourself BEFORE running migrations:
+#   psql -U postgres -c "CREATE DATABASE fast_llm_gateway;"
 
 # 3. Set environment variables
 cp .env.example .env   # then fill in values, or export them directly:
