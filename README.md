@@ -22,24 +22,42 @@ An OpenAI-compatible LLM gateway built with FastAPI + Pydantic: unify multiple O
 
 FastAPI · Pydantic · httpx (async) · PostgreSQL (SQLAlchemy 2.0 async + asyncpg) · Alembic
 
-## Quick Start
+## Quick Start (Development Environment)
+
+Run all commands from the **repository root** (where `alembic.ini` lives):
 
 ```bash
-# 1. Start PostgreSQL
+# 1. Create a virtual environment and install dependencies
+python -m venv .venv
+pip install -e ".[dev,tiktoken,storage]"
+
+# 2. Start PostgreSQL (Docker)
 docker compose -f deploy/docker-compose.yml up -d
 
-# 2. Install dependencies
-pip install -e .
-
-# 3. Configure environment variables
-cp .env.example .env   # Fill in provider API keys and DATABASE_URL
+# 3. Set environment variables
+cp .env.example .env   # then fill in values, or export them directly:
+#   PowerShell: $env:DATABASE_URL = "postgresql+asyncpg://user:password@localhost:5432/fast_llm_gateway"
+#   bash:       export DATABASE_URL="postgresql+asyncpg://user:password@localhost:5432/fast_llm_gateway"
+#   Optional:   GATEWAY_ADMIN_KEY (unset → /admin/keys closed), provider keys per api_key_env in config.yaml
 
 # 4. Edit config/config.yaml to configure providers and model aliases
 
-# 5. Run migrations and start
+# 5. Run migrations (creates the five tables; must run BEFORE starting the app)
 alembic upgrade head
+
+# 6. Start the application
 uvicorn fast_llm_gateway.main:app --reload
 ```
+
+**Verify:**
+
+```bash
+pytest tests/ -q                    # 161 tests, fully offline
+curl http://localhost:8000/health   # {"status": "ok"}
+```
+
+> **Order matters:** `alembic upgrade head` must run before the app starts (the app only consumes existing tables).
+> **No database?** Skip steps 2/3/5 — without `DATABASE_URL` the gateway runs in degraded mode (audit skipped, env-based auth, in-memory idempotency), ideal for pure local debugging.
 
 ## Usage Example
 

@@ -22,24 +22,42 @@
 
 FastAPI · Pydantic · httpx (async) · PostgreSQL (SQLAlchemy 2.0 async + asyncpg) · Alembic
 
-## 快速开始
+## 快速开始（开发环境）
+
+所有命令在**仓库根目录**执行（`alembic.ini` 所在位置）：
 
 ```bash
-# 1. 启动 PostgreSQL
+# 1. 创建虚拟环境并安装依赖
+python -m venv .venv
+pip install -e ".[dev,tiktoken,storage]"
+
+# 2. 启动 PostgreSQL（Docker）
 docker compose -f deploy/docker-compose.yml up -d
 
-# 2. 安装依赖
-pip install -e .
-
 # 3. 配置环境变量
-cp .env.example .env   # 填入各 Provider 的 API Key 与 DATABASE_URL
+cp .env.example .env   # 然后填入取值，或直接导出：
+#   PowerShell: $env:DATABASE_URL = "postgresql+asyncpg://user:password@localhost:5432/fast_llm_gateway"
+#   bash:       export DATABASE_URL="postgresql+asyncpg://user:password@localhost:5432/fast_llm_gateway"
+#   可选：GATEWAY_ADMIN_KEY（不配置则 /admin/keys 关闭）、按 config.yaml 中 api_key_env 设置供应商 Key
 
 # 4. 编辑 config/config.yaml，配置 Provider 与模型别名
 
-# 5. 运行迁移并启动
+# 5. 运行迁移建表（必须先于应用启动执行）
 alembic upgrade head
+
+# 6. 启动应用
 uvicorn fast_llm_gateway.main:app --reload
 ```
+
+**验证：**
+
+```bash
+pytest tests/ -q                    # 161 个测试，全离线
+curl http://localhost:8000/health   # {"status": "ok"}
+```
+
+> **顺序约束**：`alembic upgrade head` 必须先于应用启动（应用只消费已存在的表）。
+> **无数据库也能跑**：跳过第 2/3/5 步——未配置 `DATABASE_URL` 时自动降级（审计不落库、env 鉴权、内存幂等），适合纯本地调试。
 
 ## 使用示例
 
