@@ -77,6 +77,17 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 The `model` field takes an alias defined in `config.yaml`; routing, retry, and fallback are handled automatically by the gateway.
 
+**Getting `<your-gateway-api-key>`** — issue one via the admin API (plaintext is returned **once**; only the sha256 hash is stored):
+
+```bash
+curl -X POST http://localhost:8000/admin/keys \
+  -H "X-Admin-Key: <GATEWAY_ADMIN_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "my-app", "rate_limit": 60}'
+```
+
+Then use the returned plaintext key as `Authorization: Bearer <key>`. In dev mode (no `DATABASE_URL`), any key listed in the `GATEWAY_API_KEYS` environment variable works instead.
+
 ## Project Structure
 
 ```

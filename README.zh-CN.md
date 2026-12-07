@@ -77,6 +77,17 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 `model` 字段填写在 `config.yaml` 中定义的别名，网关自动完成路由、重试与 fallback。
 
+**如何获取 `<your-gateway-api-key>`**——通过 admin 接口发放（明文仅创建时返回一次，库中只存 sha256 哈希）：
+
+```bash
+curl -X POST http://localhost:8000/admin/keys \
+  -H "X-Admin-Key: <GATEWAY_ADMIN_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "my-app", "rate_limit": 60}'
+```
+
+拿到返回的明文 Key 后按 `Authorization: Bearer <key>` 使用。开发模式（未配置 `DATABASE_URL`）下，`GATEWAY_API_KEYS` 环境变量中列出的任意 Key 也可直接使用。
+
 ## 项目结构
 
 ```
