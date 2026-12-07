@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 import httpx
@@ -28,6 +29,7 @@ from ..domain.messages import (
     ImageContent,
     Message,
     ResponsesRequest,
+    Role,
     TextContent,
     Usage,
 )
@@ -48,6 +50,33 @@ _CLIENT_MESSAGES = {
     ErrorCode.PROVIDER_5XX: "Provider temporarily unavailable.",
     ErrorCode.PROVIDER_ERROR: "Provider returned an error.",
 }
+
+
+@asynccontextmanager
+async def _normalize_transport() -> AsyncIterator[None]:
+    """传输异常归一化（chat/responses 四路径共享）：Adapter 出口不变量——只允许 StreamEvent 或 DomainError。
+
+    TimeoutException→TIMEOUT、ConnectError→CONNECT_ERROR、其余 HTTPError→CONNECT_ERROR、
+    未知异常→PROVIDER_ERROR；DomainError 原样直通。
+    """
+    try:
+        yield
+    except httpx.TimeoutException as exc:
+        raise DomainError(ErrorCode.TIMEOUT, str(exc), layer=Layer.TRANSPORT) from exc
+    except httpx.ConnectError as exc:
+        raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+    except httpx.HTTPError as exc:
+        # 其余传输异常（LocalProtocolError/ReadError/RemoteProtocolError 等）统一归一化为传输层错误
+        raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+    except DomainError:
+        raise  # 已归一化的领域错误原样上抛
+    except Exception as exc:
+        # 兜底：未知异常归为 provider 层错误
+        raise DomainError(
+            ErrorCode.PROVIDER_ERROR,
+            f"unexpected adapter error: {exc}",
+            layer=Layer.PROVIDER,
+        ) from exc
 
 
 class OpenAICompatibleAdapter:
@@ -101,15 +130,19 @@ class OpenAICompatibleAdapter:
                 yield event
 
     async def responses_stream(self, req: ResponsesRequest) -> AsyncIterator[StreamEvent]:
-        """Responses 形态流式调用（尚未实现）。"""
-        raise NotImplementedError("Responses 形态适配随该形态端点接入时实现")
-        yield  # pragma: no cover - 保持异步生成器形态
+        """Responses 形态调用：按端点能力声明动态选择流式/非流式上游请求。"""
+        if self.capabilities.streaming:
+            async for event in self._responses_stream_sse(req):
+                yield event
+        else:
+            async for event in self._responses_once(req):
+                yield event
 
     async def _chat_stream_sse(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """流式端点：SSE 增量解析路径，逐 chunk 归一化为标准事件。"""
         self._ensure_api_key()
         payload = self._to_provider_payload(req)
-        try:
+        async with _normalize_transport():
             async with self._client.stream("POST", "/chat/completions", json=payload) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
@@ -144,22 +177,6 @@ class OpenAICompatibleAdapter:
                         )
                     async for event in self._chunk_to_events(chunk):
                         yield event
-        except httpx.TimeoutException as exc:
-            raise DomainError(ErrorCode.TIMEOUT, str(exc), layer=Layer.TRANSPORT) from exc
-        except httpx.ConnectError as exc:
-            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
-        except httpx.HTTPError as exc:
-            # 其余传输异常（LocalProtocolError/ReadError/RemoteProtocolError 等）统一归一化为传输层错误
-            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
-        except DomainError:
-            raise  # 已归一化的领域错误（畸形 chunk / 未知事件等）原样上抛
-        except Exception as exc:
-            # 兜底：Adapter 出口不变量——只允许 StreamEvent 或 DomainError；未知异常归为 provider 层错误
-            raise DomainError(
-                ErrorCode.PROVIDER_ERROR,
-                f"unexpected adapter error: {exc}",
-                layer=Layer.PROVIDER,
-            ) from exc
 
     async def _chat_once(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """非流式端点：单次请求 + 事件合成；该端点 TTFT≈总延迟，统计时标注来源。"""
@@ -167,22 +184,8 @@ class OpenAICompatibleAdapter:
         payload = self._to_provider_payload(req)
         payload["stream"] = False
         payload.pop("stream_options", None)
-        try:
+        async with _normalize_transport():
             resp = await self._client.post("/chat/completions", json=payload)
-        except httpx.TimeoutException as exc:
-            raise DomainError(ErrorCode.TIMEOUT, str(exc), layer=Layer.TRANSPORT) from exc
-        except httpx.ConnectError as exc:
-            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
-        except httpx.HTTPError as exc:
-            # 其余传输异常（LocalProtocolError/ReadError 等）统一归一化为传输层错误
-            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
-        except Exception as exc:
-            # 兜底：Adapter 出口不变量——只允许 StreamEvent 或 DomainError；未知异常归为 provider 层错误
-            raise DomainError(
-                ErrorCode.PROVIDER_ERROR,
-                f"unexpected adapter error: {exc}",
-                layer=Layer.PROVIDER,
-            ) from exc
         if resp.status_code != 200:
             raise self._classify_http_error(resp.status_code, resp.text[:500], resp.headers)
         try:
@@ -294,6 +297,132 @@ class OpenAICompatibleAdapter:
             if choice.get("finish_reason"):
                 yield Done(finish_reason=_FINISH_MAP.get(choice["finish_reason"], "stop"))
 
+    # ---------- Responses 形态（OpenAI Responses 协议，供应商无关） ----------
+
+    def _to_responses_payload(self, req: ResponsesRequest, *, stream: bool) -> dict:
+        """内部 Responses 请求 → 上游 Responses 请求体。
+
+        不发 store / previous_response_id / reasoning 参数（无状态直通）；
+        消息列表用 role/content 简写形态：user/system 内容块 input_text，assistant 用 output_text。
+        """
+        payload: dict = {"model": self._model, "stream": stream}
+        if isinstance(req.input, str):
+            payload["input"] = req.input
+        else:
+            payload["input"] = [
+                {
+                    "role": msg.role.value,
+                    "content": [
+                        {
+                            "type": "output_text" if msg.role is Role.ASSISTANT else "input_text",
+                            "text": msg.content if isinstance(msg.content, str) else "",
+                        }
+                    ],
+                }
+                for msg in req.input
+            ]
+        if req.instructions is not None:
+            payload["instructions"] = req.instructions
+        if req.max_output_tokens is not None:
+            payload["max_output_tokens"] = req.max_output_tokens
+        if req.tools:
+            # Responses 工具为扁平形态（区别于 Chat 的 function 嵌套）
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                    "strict": t.strict,
+                }
+                for t in req.tools
+            ]
+        if req.tool_choice is not None:
+            payload["tool_choice"] = req.tool_choice
+        if req.temperature is not None:
+            payload["temperature"] = req.temperature
+        if req.top_p is not None:
+            payload["top_p"] = req.top_p
+        return payload
+
+    async def _responses_stream_sse(self, req: ResponsesRequest) -> AsyncIterator[StreamEvent]:
+        """Responses 流式主路径：SSE 事件流按 type 分发为领域事件。"""
+        self._ensure_api_key()
+        payload = self._to_responses_payload(req, stream=True)
+        # 事件状态：items 登记 function_call 项（item_id → (call_id, name, output_index)），供参数增量帧回填
+        state: dict = {"items": {}, "saw_tool_call": False}
+        async with _normalize_transport():
+            async with self._client.stream("POST", "/responses", json=payload) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
+                    raise self._classify_http_error(resp.status_code, body, resp.headers)
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue  # 跳过 event:/注释/空行等非数据行（type 在 data 载荷内）
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        return
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError as exc:
+                        raise DomainError(
+                            ErrorCode.MALFORMED_CHUNK,
+                            "Malformed SSE chunk.",
+                            layer=Layer.PROTOCOL,
+                            stage=Stage.GENERATION,
+                            detail={"line": data[:200]},  # 原始行摘要只进内部
+                        ) from exc
+                    async for domain_event in _responses_event_to_domain(event, state, self.name):
+                        yield domain_event
+
+    async def _responses_once(self, req: ResponsesRequest) -> AsyncIterator[StreamEvent]:
+        """Responses 非流式兜底：单次请求全量响应 → 事件合成（TTFT≈总延迟）。"""
+        self._ensure_api_key()
+        payload = self._to_responses_payload(req, stream=False)
+        async with _normalize_transport():
+            resp = await self._client.post("/responses", json=payload)
+        if resp.status_code != 200:
+            raise self._classify_http_error(resp.status_code, resp.text[:500], resp.headers)
+        try:
+            data = resp.json()
+        except json.JSONDecodeError as exc:
+            raise DomainError(
+                ErrorCode.MALFORMED_CHUNK, "Non-JSON response", layer=Layer.PROTOCOL
+            ) from exc
+
+        yield MessageStart(resolved_model=self.name, provider_request_id=data.get("id"))
+        saw_tool_call = False
+        for item in data.get("output") or []:
+            item_type = item.get("type")
+            if item_type == "message":
+                for part in item.get("content") or []:
+                    if part.get("type") == "output_text" and part.get("text"):
+                        yield ContentDelta(text=part["text"])
+            elif item_type == "reasoning":
+                # 思维链 item：summary 段落文本转 ReasoningDelta（collect 聚合忽略，非流式不外发）
+                for summary in item.get("summary") or []:
+                    if summary.get("text"):
+                        yield ReasoningDelta(text=summary["text"])
+            elif item_type == "function_call":
+                saw_tool_call = True
+                yield ToolCallDelta(
+                    index=0,
+                    id=item.get("call_id"),
+                    name=item.get("name"),
+                    arguments_delta=item.get("arguments", ""),
+                )
+        usage = data.get("usage")
+        if usage:
+            yield UsageEvent(usage=_parse_responses_usage(usage))
+        status = data.get("status")
+        if status == "failed":
+            raise _responses_error_to_domain(data.get("error") or {})
+        if status == "incomplete":
+            reason = (data.get("incomplete_details") or {}).get("reason")
+            yield Done(finish_reason=_INCOMPLETE_FINISH_MAP.get(reason, "stop"))
+        else:
+            yield Done(finish_reason="tool_calls" if saw_tool_call else "stop")
+
     def _classify_http_error(self, status: int, body: str, headers: httpx.Headers) -> DomainError:
         """L2 错误分类：message 只含最小稳定信息（客户端），原始错误体进 detail（仅内部审计），防止供应商内部信息泄露给调用方。"""
         if status in (401, 403):
@@ -312,6 +441,98 @@ class OpenAICompatibleAdapter:
             retry_after=float(retry_after_header) if retry_after_header else None,
             detail={"status": status, "body": body},  # 原始信息仅内部审计
         )
+
+
+# 上游 Responses error.code → 领域错误码（未知 code 归 PROVIDER_ERROR）
+_RESPONSES_ERROR_MAP = {
+    "rate_limit_exceeded": ErrorCode.RATE_LIMITED,
+    "insufficient_quota": ErrorCode.RATE_LIMITED,
+    "authentication_error": ErrorCode.AUTH_FAILED,
+    "invalid_api_key": ErrorCode.AUTH_FAILED,
+    "server_error": ErrorCode.PROVIDER_5XX,
+}
+
+# response.incomplete 的 reason → 归一化 finish_reason
+_INCOMPLETE_FINISH_MAP = {
+    "max_output_tokens": "length",
+    "content_filter": "content_filter",
+}
+
+
+def _responses_error_to_domain(error: dict) -> DomainError:
+    """上游 Responses error 对象 → 领域错误：客户端可见文案最小化，原始对象进 detail（仅内部审计）。"""
+    code = _RESPONSES_ERROR_MAP.get(error.get("code") or "", ErrorCode.PROVIDER_ERROR)
+    return DomainError(
+        code,
+        error.get("message") or "Provider returned an error.",
+        layer=Layer.PROVIDER,
+        detail={"upstream_error": error},
+    )
+
+
+def _parse_responses_usage(usage: dict) -> Usage:
+    """Responses 用量对象 → 领域 Usage（input/output + cached/reasoning 细目）。"""
+    return Usage(
+        prompt_tokens=usage.get("input_tokens", 0),
+        completion_tokens=usage.get("output_tokens", 0),
+        total_tokens=usage.get("total_tokens", 0),
+        cached_tokens=(usage.get("input_tokens_details") or {}).get("cached_tokens", 0),
+        reasoning_tokens=(usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0),
+    )
+
+
+async def _responses_event_to_domain(
+    event: dict, state: dict, resolved_model: str
+) -> AsyncIterator[StreamEvent]:
+    """上游 Responses SSE 事件 → 领域事件（模块级纯函数状态机，可独立测试）。
+
+    state 结构：{"items": {item_id: (call_id, name, output_index)}, "saw_tool_call": bool}；
+    未知事件 type 与无 type 行一律静默忽略（非封闭集合，向前兼容新事件）。
+    """
+    ev_type = event.get("type")
+    if not isinstance(ev_type, str):
+        return
+    if ev_type == "response.created":
+        resp = event.get("response") or {}
+        yield MessageStart(resolved_model=resolved_model, provider_request_id=resp.get("id"))
+    elif ev_type == "response.output_text.delta":
+        yield ContentDelta(text=event.get("delta", ""))
+    elif ev_type == "response.reasoning_summary_text.delta":
+        yield ReasoningDelta(text=event.get("delta", ""))
+    elif "reasoning" in ev_type and isinstance(event.get("delta"), str):
+        # 宽容副通道：其余 reasoning 系事件只要携带字符串 delta 也转思维链（供应商形态未确认时兜底）
+        yield ReasoningDelta(text=event["delta"])
+    elif ev_type == "response.output_item.added":
+        item = event.get("item") or {}
+        if item.get("type") == "function_call":
+            state["items"][item.get("id", "")] = (
+                item.get("call_id", ""), item.get("name", ""), event.get("output_index", 0),
+            )
+            state["saw_tool_call"] = True
+            yield ToolCallDelta(
+                index=event.get("output_index", 0),
+                id=item.get("call_id"),
+                name=item.get("name"),
+                arguments_delta="",
+            )
+    elif ev_type == "response.function_call_arguments.delta":
+        call_id, name, output_index = state["items"].get(
+            event.get("item_id", ""), (None, None, event.get("output_index", 0))
+        )
+        yield ToolCallDelta(index=output_index, id=call_id, name=name, arguments_delta=event.get("delta", ""))
+    elif ev_type in ("response.completed", "response.incomplete"):
+        resp = event.get("response") or {}
+        usage = resp.get("usage")
+        if usage:
+            yield UsageEvent(usage=_parse_responses_usage(usage))
+        if ev_type == "response.completed":
+            yield Done(finish_reason="tool_calls" if state["saw_tool_call"] else "stop")
+        else:
+            reason = (resp.get("incomplete_details") or {}).get("reason")
+            yield Done(finish_reason=_INCOMPLETE_FINISH_MAP.get(reason, "stop"))
+    elif ev_type in ("response.failed", "error"):
+        error = (event.get("response") or {}).get("error") or {}
+        raise _responses_error_to_domain(error)
 
 
 def _parse_usage(usage: dict) -> Usage:

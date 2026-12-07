@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：33 个测试文件，188 个测试方法，全部通过。
+当前规模：34 个测试文件，197 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -196,3 +196,12 @@
 | 187 | tests/unit/test_reasoning_stream.py | test_trace_records_reasoning_separately | 思维链独立落 traces | reasoning_content 为聚合思维链、content 仅含回答（互不混入） |
 | 188 | tests/unit/test_reasoning_stream.py | test_reasoning_content_store_none | none 档同等生效 | store_content=none 时 reasoning_content 与 content 均为 None |
 | 189 | tests/unit/test_reasoning_stream.py | test_reasoning_content_masked | masked 档脱敏 | 思维链中 sk-* 被脱敏为 *** 且原串不出现 |
+| 190 | tests/unit/test_responses_adapter.py | test_full_text_lifecycle | 文本生命周期映射 | created→MessageStart、delta×2→ContentDelta、completed→UsageEvent+Done(stop) |
+| 191 | tests/unit/test_responses_adapter.py | test_reasoning_summary_delta | 思维链主通道 | reasoning_summary_text.delta → ReasoningDelta |
+| 192 | tests/unit/test_responses_adapter.py | test_function_call_two_phase | 工具调用两阶段关联 | added 登记 + arguments.delta 按 item_id 回填；index=output_index；finish=tool_calls |
+| 193 | tests/unit/test_responses_adapter.py | test_incomplete_maps_length | incomplete 映射 | max_output_tokens → Done(length) + UsageEvent |
+| 194 | tests/unit/test_responses_adapter.py | test_failed_maps_rate_limit | failed 错误映射 | rate_limit_exceeded → RATE_LIMITED，原始错误进 detail |
+| 195 | tests/unit/test_responses_adapter.py | test_unknown_events_ignored | 非封闭集合 | 未知 type 与无 type 行静默忽略，主流程不受影响 |
+| 196 | tests/unit/test_responses_adapter.py | test_usage_mapping | usage 映射 | input/output/total + cached/reasoning 四值正确 |
+| 197 | tests/unit/test_responses_adapter.py | test_once_fallback_synthesis | 非流式兜底合成 | reasoning/message/function_call items → ReasoningDelta/ContentDelta/ToolCallDelta 序列 |
+| 198 | tests/unit/test_responses_adapter.py | test_engine_responses_end_to_end | 引擎端到端 | Responses 能力端点 engine.responses() 聚合 AssistantResult（content/usage 正确） |
