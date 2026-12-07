@@ -65,6 +65,21 @@ class Gateway(Protocol):
 
 
 @lru_cache
+def get_config():
+    """加载网关配置（GatewayConfig）：供 /v1/models 等只读路由使用。
+
+    配置路径取环境变量 GATEWAY_CONFIG，默认 config/config.yaml；lru_cache 进程内缓存，
+    重启生效。返回 load_config 元组首元素（不含 policy_version）。
+    """
+    import os
+
+    from ..core.config import load_config
+
+    cfg, _ = load_config(os.environ.get("GATEWAY_CONFIG", "config/config.yaml"))
+    return cfg
+
+
+@lru_cache
 def get_session_factory():
     """共享数据库会话工厂：DATABASE_URL 已配置返回工厂，否则返回 None。
 

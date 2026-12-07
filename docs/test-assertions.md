@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：29 个测试文件，164 个测试方法，全部通过。
+当前规模：30 个测试文件，167 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -173,3 +173,5 @@
 | 163 | tests/unit/test_dotenv_loading.py | test_real_env_takes_precedence | 真实 env 优先 | 同名变量已存在时 .env 值不覆盖（override=False） |
 | 164 | tests/unit/test_dotenv_loading.py | test_missing_env_file_silent | 缺文件静默 | load_dotenv 返回 False 不报错，变量不注入 |
 | 165 | tests/unit/test_admin_keys.py | test_admin_bypasses_bearer_in_db_mode | 管理面独立引导 | DB 模式空表（无任何合法 Bearer）时仅凭 X-Admin-Key 创建首把 Key 返回 201 |
+| 166 | tests/unit/test_models_api.py | test_models_lists_aliases | 别名列举 | 200；object=list；data 两条 id 正确；object=model、owned_by=fast-llm-gateway、created 为 int |
+| 167 | tests/unit/test_models_api.py | test_models_hides_upstream | 上游信息隐藏 | 响应文本不含上游真实模型名（glm-4.6/k3.1-pro）与供应商名（openai/moonshot） |
