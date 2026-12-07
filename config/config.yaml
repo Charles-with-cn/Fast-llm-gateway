@@ -1,15 +1,79 @@
-# Fast-llm-Gateway 配置：Provider/端点/别名/能力矩阵/路由策略
-# 密钥通过环境变量注入（api_key_env 指定变量名），不写入本文件
+# ============================================================================
+# Fast-llm-Gateway 配置说明（完整注解）
+# 生效语义：重启生效；启动校验失败拒绝启动；policy_version = 本文件 sha256 随决策留痕
+# 密钥通过环境变量注入（api_key_env 指定变量名），绝不写入本文件
+# ----------------------------------------------------------------------------
+# 【providers】Provider 接入声明（必填，至少一个端点）
+#   name:                Provider 标识，端点 id 前缀（{name}/{model}）
+#   base_url:            OpenAI 兼容基础地址（如 https://api.kimi.com/coding/v1）
+#   api_key_env:         密钥所在环境变量名（如 KIMI_API_KEY）
+#   timeout:             单次尝试默认超时秒数，默认 60
+#   capabilities:        provider 级默认能力（端点可继承/覆盖），字段见下
+#   endpoints:           端点列表（必填，至少一个）
+#     model:             上游真实模型名
+#     active:            Eval 结论唯一开关：true 才参与路由，默认 false
+#     priority:          优先级（评分输入），越大越优先，默认 0
+#     prices:            价格表，按 effective_from 升序（可选；缺省成本记 None 不阻塞）
+#       effective_from:  生效日期（YYYY-MM-DD）
+#       input_per_1m:    输入价（每百万 token）
+#       output_per_1m:   输出价（每百万 token）
+#       cached_input_per_1m: 缓存命中输入价（可选，缺省与常规输入同价）
+#     capabilities:      端点级能力覆盖（可选）
+#
+# 【capabilities 可选字段全集】（provider 级与端点级通用）
+#   api_shapes:     [chat_completions, responses]  原生协议形态（路由硬过滤）
+#   streaming:      true/false  是否支持流式；false 时 Adapter 走非流式+事件合成
+#   token_param:    max_tokens / max_completion_tokens / max_output_tokens（命名映射）
+#   json_schema:    native（原生 Schema）/ json_object（仅 JSON 模式）/ none（默认）
+#   tools:          true/false  工具调用
+#   parallel_tools: true/false  并行工具调用
+#   vision:         true/false  图片输入
+#   system_message: supported / mapped_to_user / unsupported（默认 supported）
+#   reasoning:      true/false  思考模式
+#   context_window: 上下文窗口 token 数（token 估算守门输入）
+#
+# 【aliases】逻辑模型别名（客户端 model 字段填别名）
+#   primary:        主端点 {provider}/{model}（必须存在且 active，否则拒绝启动）
+#   fallbacks:      备选端点链（按评分排序消费）
+#   retry:          max_attempts（含首次，默认 3）/ backoff（exponential|fixed）
+#                   / base_delay（秒，默认 0.5）/ retry_on（[L1, L2]，仅这些层可重试）
+#   budget:         total_timeout（总 120s）/ attempt_timeout（单次 60s）/ ttft_timeout（首 token 15s）
+#   routing:        四维评分权重 priority/cost/health/latency（总和必须为 1）
+#   repair:         结构化修复 enabled（默认 false）/ max_attempts（默认 2）
+#   semantic_rules: L4 业务规则引用 [{name, version}]（对应 config/validation/ 下规则集，空=不校验）
+#
+# 【health】健康状态机
+#   window_size: 50（滑动窗口）/ failure_threshold: 5（连续失败熔断）
+#   cooldown_seconds: 30（冷却期）/ half_open_probes: 1（半开放行数）
+#   probe:          主动探测 enabled（默认 false）/ interval_seconds: 10 / timeout: 5
+#
+# 【audit】审计敏感数据策略（可选，全字段有默认值）
+#   store_content:  none（不存）/ sample（采样）/ masked（脱敏，默认）/ full（原样）
+#   sample_rate:    0.01（sample 档采样比例）
+#   mask_patterns:  脱敏正则列表（masked 档生效，默认覆盖 sk-* 与 AKIA*）
+#   retention_days: 90（审计数据保留期）
+#
+# 【limits】四层许可（可选；并发比 QPS 更重要——长请求下只限 QPS 会堆积连接）
+#   global_concurrency: 200（全局并发槽）
+#   provider: {kimi: {concurrency: 50}}         每供应商并发
+#   tenant:   {rpm: 60, concurrency: 10}        每租户默认（api_keys.rate_limit 可覆盖 rpm）
+#   model:    {agent-default: {tpm: 100000}}    每别名 TPM（token 估算守门口径）
+#
+# 【其他顶层项】
+#   rate_limit_rpm:  60（基础限流）
+#   validation_path: config/validation（L4 业务规则集根目录）
+# ============================================================================
 providers:
-  - name: openai
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-    timeout: 60
+  - name: kimi
+    base_url: https://api.kimi.com/coding/v1
+    api_key_env: KIMI_API_KEY
+    timeout: 120
     capabilities:                      # provider 级默认能力（端点继承/覆盖）
       api_shapes: [chat_completions, responses]
-      token_param: max_completion_tokens
+      token_param: max_tokens
+      streaming: true
     endpoints:
-      - model: gpt-4o-mini
+      - model: k3.1-pro
         active: true                   # Eval 结论的唯一开关
         priority: 10
         prices:                        # 按 effective_from 升序的历史价格表
@@ -19,13 +83,24 @@ providers:
             cached_input_per_1m: 0.075 # 缓存命中输入价
         capabilities:
           vision: true
-          json_schema: native
-          context_window: 128000
-
+          json_schema: none
+          context_window: 1048576
+      - model: k3-256k
+        active: true                   # Eval 结论的唯一开关
+        priority: 5
+        prices:                        # 按 effective_from 升序的历史价格表
+          - effective_from: 2025-01-01
+            input_per_1m: 0.15
+            output_per_1m: 0.60
+            cached_input_per_1m: 0.075 # 缓存命中输入价
+        capabilities:
+          vision: true
+          json_schema: none
+          context_window: 1048576
 aliases:
   agent-default:
-    primary: openai/gpt-4o-mini
-    fallbacks: []
+    primary: kimi/k3.1-pro
+    fallbacks: [kimi/k3-256k]
     retry: { max_attempts: 3, backoff: exponential, base_delay: 0.5, retry_on: [L1, L2] }
     budget: { total_timeout: 120, attempt_timeout: 60, ttft_timeout: 15 }
     routing: { priority: 0.4, cost: 0.3, health: 0.2, latency: 0.1 }  # 评分权重，总和须为 1
