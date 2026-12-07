@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：35 个测试文件，212 个测试方法，全部通过。
+当前规模：36 个测试文件，219 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -220,3 +220,10 @@
 | 211 | tests/unit/test_tpm_admission.py | test_engine_wires_estimate_and_reconcile | 引擎 TPM 接线 | acquire 带非零 estimated_tokens+call_id；UsageEvent 触发 reconcile 传 total_tokens |
 | 212 | tests/unit/test_tpm_admission.py | test_tenant_rpm_lazy_hot_update | RPM 懒式热更新 | 覆盖变更原地更新速率/容量，令牌钳制不清零；改回默认同理生效 |
 | 213 | tests/unit/test_tpm_admission.py | test_tenant_rpm_unchanged_no_update | RPM 未变零更新 | 连续 acquire 不触发 update：桶对象同一、令牌正常消耗、无重建 |
+| 214 | tests/unit/test_rejection_and_trace.py | test_rejected_429_writes_trace | 许可拒绝审计留痕 | RPM 拒绝 → REJECTED trace（无端点、error_code=concurrency_limit、HTTP 429、usage NULL） |
+| 215 | tests/unit/test_rejection_and_trace.py | test_fallback_success_rejected_then_final | 主 429 备成功双 trace | 主 failed（rate_limited、usage NULL）+ 备 completed；无端点级 rejected |
+| 216 | tests/unit/test_rejection_and_trace.py | test_transport_error_no_fallback_no_rejected | 单端点传输错单 trace | 仅 1 条 failed trace（非 rejected），error_detail 无残留 |
+| 217 | tests/unit/test_rejection_and_trace.py | test_failed_trace_total_ms_positive | 失败 trace 兜底打点 | 失败路径 total_ms > 0（done=终结时刻），终态 failed |
+| 218 | tests/unit/test_rejection_and_trace.py | test_nonstream_write_once_failed_then_repair | 非流式 write-once | 首轮 (failed,failed) + 修复轮 (completed,passed)，修复成功交付 |
+| 219 | tests/unit/test_rejection_and_trace.py | test_nonstream_repair_exhausted_write_once | 修复耗尽逐轮留痕 | 原始+2 修复共 3 次调用、3 条 (failed,failed) trace，零重复成功记录 |
+| 220 | tests/unit/test_rejection_and_trace.py | test_upstream_4xx_code_and_http_map | UPSTREAM_4XX 契约 | HTTP 400/invalid_request_error、不重试不 fallback、文案与 detail 透传 |

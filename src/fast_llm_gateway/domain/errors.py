@@ -59,6 +59,7 @@ class ErrorCode(StrEnum):
     RATE_LIMITED = "rate_limited"    # 429 限流（尊重 Retry-After）
     PROVIDER_5XX = "provider_5xx"    # 供应商 5xx
     PROVIDER_ERROR = "provider_error"  # 供应商其他错误
+    UPSTREAM_4XX = "upstream_4xx"      # 上游业务拒绝（4xx）：请求对上游非法，本网关无过错，透传 400
     # ---- L3 Protocol：响应无法映射到内部协议 ----
     MISSING_CHOICES = "missing_choices"    # 响应缺少 choices
     MALFORMED_CHUNK = "malformed_chunk"    # 流式 chunk 畸形/不可解析
@@ -89,6 +90,7 @@ ERROR_HTTP_MAP: dict[ErrorCode, tuple[int, str]] = {
     ErrorCode.RATE_LIMITED: (429, "rate_limit_error"),
     ErrorCode.PROVIDER_5XX: (502, "provider_error"),
     ErrorCode.PROVIDER_ERROR: (502, "provider_error"),
+    ErrorCode.UPSTREAM_4XX: (400, "invalid_request_error"),  # 上游 4xx 对客户端透传为请求非法
     ErrorCode.DNS_ERROR: (502, "provider_error"),
     ErrorCode.CONNECT_ERROR: (502, "provider_error"),
     ErrorCode.TIMEOUT: (504, "provider_error"),

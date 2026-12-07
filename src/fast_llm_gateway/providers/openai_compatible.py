@@ -49,6 +49,7 @@ _CLIENT_MESSAGES = {
     ErrorCode.RATE_LIMITED: "Provider rate limited.",
     ErrorCode.PROVIDER_5XX: "Provider temporarily unavailable.",
     ErrorCode.PROVIDER_ERROR: "Provider returned an error.",
+    ErrorCode.UPSTREAM_4XX: "Upstream rejected the request as invalid.",
 }
 
 
@@ -437,6 +438,8 @@ class OpenAICompatibleAdapter:
             code = ErrorCode.RATE_LIMITED
         elif status >= 500:
             code = ErrorCode.PROVIDER_5XX
+        elif 400 <= status < 500:
+            code = ErrorCode.UPSTREAM_4XX  # 上游 4xx：请求对上游非法（参数/格式），网关不重试不 fallback
         else:
             code = ErrorCode.PROVIDER_ERROR
         retry_after_header = headers.get("Retry-After")

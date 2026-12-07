@@ -13,6 +13,7 @@ from ..domain.events import (
     Done,
     ErrorEvent,
     MessageStart,
+    Notice,
     ReasoningDelta,
     StreamEvent,
     ToolCallDelta,
@@ -58,6 +59,9 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> AssistantResult:
             text_parts.append(event.text)
         elif isinstance(event, ReasoningDelta):
             pass  # 思维链不入聚合结果：非流式不外发思考，回答与思维链全程分离
+        elif isinstance(event, Notice):
+            if event.reason == "output_normalized":
+                text_parts.clear()  # 交付规范化：丢弃此前累积，后续 delta 为规范 JSON（Notice 契约）
         elif isinstance(event, ToolCallDelta):
             slot = tool_calls.setdefault(event.index, {"id": None, "name": None, "args": []})
             if event.id:

@@ -17,7 +17,12 @@ class CallTimer:
             self._marks[point] = time.monotonic()
 
     def breakdown(self) -> dict[str, int]:
-        """输出六层延迟分解（毫秒），缺失打点的层记 0。"""
+        """输出六层延迟分解（毫秒），缺失打点的层记 0。
+
+        打点缺失说明：done 缺失 = 请求在完成前失败（breakdown 前由调用方兜底打点，
+        total_ms 始终真实）；中间层（headers/first_token）缺失 = 未进入流式阶段，
+        对应层记 0 为口径内行为。
+        """
         m = self._marks
         return {
             "gateway_queue_ms": _span(m, "entry", "route_start"),

@@ -156,23 +156,19 @@ class GatewayEngine:
         tenant_key: str = "default",
         tenant_rpm: int | None = None,
     ) -> AssistantResult:
-        """Chat 形态非流式调用：非流式 = 事件流的聚合形态；结构化输出先规范化再校验修复。"""
-        result = await collect(self.chat_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
-        if req.response_format:
-            result = self._normalize_structured(req, result)
-            if self._needs_repair(req, result):
-                result = await self._repair_loop(req, result)
-        return result
-
-    def _normalize_structured(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
-        """结构化交付规范化：校验通过且剥过围栏时，以规范 JSON 文本替换正文。"""
-        content = result.message.content
-        if not isinstance(content, str):
-            return result
-        vr = self._validator.validate(content, req.response_format)
-        if vr.error is None and vr.extracted is not None and vr.extracted != content:
-            result.message.content = vr.extracted
-        return result
+        """Chat 形态非流式调用：非流式 = 事件流的聚合形态；结构化校验在 _run 内完成（write-once）。"""
+        try:
+            return await collect(self.chat_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
+        except DomainError as err:
+            # _run 内校验失败：trace 已落 FAILED（write-once），此处接管修复循环
+            if err.code is ErrorCode.SCHEMA_VIOLATION and req.response_format:
+                bad = AssistantResult(
+                    message=Message(role=Role.ASSISTANT, content=err.detail.get("bad_output", "")),
+                    finish_reason="stop",
+                    resolved_model="",
+                )
+                return await self._repair_loop(req, bad)
+            raise
 
     def chat_stream(
         self,
@@ -217,22 +213,23 @@ class GatewayEngine:
         except Exception:
             logger.warning("audit write failed", exc_info=True)
 
-    def _needs_repair(self, req: ChatRequest, result: AssistantResult) -> bool:
-        """判断结果是否需要修复：结构化请求且本地 Schema 校验未通过。"""
-        if not isinstance(result.message.content, str):
-            return False
-        return self._validator.validate(result.message.content, req.response_format).error is not None
-
     async def _repair_loop(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
-        """非流式修复：有限次数、共享请求预算、修复后重新校验；耗尽或未启用时返回明确错误，绝不退回未经校验的内容。"""
+        """非流式修复：有限次数、共享请求预算；修复输出在 _run 内完成校验（write-once），通过即交付，耗尽明确报错。"""
         repair_cfg = self._cfg.aliases[req.requested_model].repair
         if not repair_cfg.enabled:
             raise self._schema_error(req)
         for attempt in range(1, repair_cfg.max_attempts + 1):
             repair_req = self._build_repair_request(req, result, attempt)
-            result = await collect(self._run(repair_req, "chat", None, None, None))
-            if not self._needs_repair(req, result):
-                return result
+            try:
+                return await collect(self._run(repair_req, "chat", None, None, None))  # 修复输出已在 _run 内校验通过，直接交付
+            except DomainError as repair_err:
+                if repair_err.code is not ErrorCode.SCHEMA_VIOLATION:
+                    raise  # 非校验失败（传输/供应商等）：不嵌套重试，原样上抛
+                result = AssistantResult(
+                    message=Message(role=Role.ASSISTANT, content=repair_err.detail.get("bad_output", "")),
+                    finish_reason="stop",
+                    resolved_model="",
+                )  # 校验仍失败：以最新输出进入下一轮修复
         raise self._schema_error(req)
 
     def _build_repair_request(self, req: ChatRequest, bad: AssistantResult, attempt: int) -> ChatRequest:
@@ -304,6 +301,7 @@ class GatewayEngine:
         semantic_violations: str | None = None,
     ) -> None:
         """组装并写入一次端点调用的 Trace 与指标（写入失败不传播，防止成功调用变 500）。"""
+        timer.mark("done")  # 兜底打点：失败路径无自然 done——done 语义 = 调用终结时刻（正常或失败），mark 保留首次不影响成功流
         breakdown = timer.breakdown()
         cost = compute_cost(usage, entry.prices, date.today())
         status = "success" if terminal.state is TerminalState.COMPLETED else "error"
@@ -348,6 +346,39 @@ class GatewayEngine:
         except Exception:
             logger.warning("metrics observe failed", exc_info=True)
 
+    async def _record_rejection(
+        self,
+        *,
+        req: DomainRequest,
+        timer: CallTimer,
+        err: DomainError,
+        run_id: str | None,
+        step_id: str | None,
+        prompt_info: dict | None,
+    ) -> None:
+        """许可拒绝留痕：无端点 REJECTED Trace（provider/resolved_model 空串 = 未命中任何端点）。
+
+        terminal_state="rejected"：区别于 failed（端点执行失败）——拒绝发生在任何上游调用之前。
+        不发 metrics：无 provider 维度，请求级拒绝的指标口径后续单独设计。
+        """
+        timer.mark("done")  # 拒绝即终结：兜底打点保证 total_ms 真实（同 ③ 口径）
+        trace = TraceRecord(
+            call_id=req.request_id,
+            run_id=run_id,
+            step_id=step_id,
+            requested_model=req.requested_model,
+            # provider / resolved_model 留默认空串：未命中任何端点
+            prompt_name=(prompt_info or {}).get("name"),
+            prompt_version=(prompt_info or {}).get("version"),
+            prompt_hash=(prompt_info or {}).get("hash"),
+            latency_breakdown=timer.breakdown(),
+            terminal_state="rejected",
+            error_code=err.code.value,
+            error_detail=json.dumps(err.detail, ensure_ascii=False, default=str) if err.detail else None,
+            error_http_status=ERROR_HTTP_MAP[err.code][0],
+        )
+        await self._audit.record(trace)
+
     async def _run(
         self,
         req: DomainRequest,
@@ -374,14 +405,21 @@ class GatewayEngine:
         else:
             est_messages = req.input
         estimated = estimate_messages_tokens(est_messages) + (req.max_output_tokens or 0)
-        slot = self._admission.acquire(
-            tenant_key=tenant_key,
-            alias=req.requested_model,
-            provider=None,
-            estimated_tokens=estimated,
-            tenant_rpm=tenant_rpm,
-            call_id=req.request_id,
-        )
+        try:
+            slot = self._admission.acquire(
+                tenant_key=tenant_key,
+                alias=req.requested_model,
+                provider=None,
+                estimated_tokens=estimated,
+                tenant_rpm=tenant_rpm,
+                call_id=req.request_id,
+            )
+        except DomainError as err:
+            # 许可拒绝留痕：无端点 REJECTED Trace 后原样上抛（acquire 成功后才进入下方 try/finally）
+            await self._record_rejection(
+                req=req, timer=timer, err=err, run_id=run_id, step_id=step_id, prompt_info=prompt_info
+            )
+            raise
         try:
             budget = RequestBudget(alias.budget)
             chain = FallbackChain(decision)
@@ -460,15 +498,14 @@ class GatewayEngine:
                             timer.mark("done")
                             text_parts = attempt_parts
 
-                            # 流正常结束：结构化输出做本地校验，失败且启用修复时网关自治修复
-                            # 仅流式请求做行内修复（非流式可缓存聚合结果，由 chat() 的 _repair_loop 干净重试）
+                            # 流正常结束：结构化输出本地校验（write-once：流式/非流式统一在此判定，
+                            # 非流式失败落 FAILED Trace 后抛出，由 chat() 接管修复循环，不再二次校验）
                             if (
                                 terminal.state is TerminalState.COMPLETED
                                 and shape == "chat"
-                                and getattr(req, "response_format", None)
-                                and getattr(req, "stream", False)
+                                and isinstance(req, ChatRequest)
+                                and req.response_format
                             ):
-                                assert isinstance(req, ChatRequest)
                                 repair_cfg = self._cfg.aliases[req.requested_model].repair
                                 full_text = "".join(text_parts)
                                 vr = self._validator.validate(full_text, req.response_format)
@@ -478,8 +515,9 @@ class GatewayEngine:
                                         # 交付规范化：剥围栏后以规范 JSON 重发（复用修复路径 Notice+重发模式）
                                         yield Notice(reason="output_normalized", attempt=0)
                                         text_parts = [vr.extracted]
+                                        accumulated[:] = [vr.extracted]  # 审计与交付口径一致
                                         yield ContentDelta(text=vr.extracted)
-                                elif repair_cfg.enabled:
+                                elif req.stream and repair_cfg.enabled:
                                     yield Notice(reason="schema_repair", attempt=1)   # 先发通知，客户端丢弃此前累积内容
                                     repaired = await self._repair_text(req, full_text, repair_cfg)
                                     if repaired is not None:
@@ -495,9 +533,23 @@ class GatewayEngine:
                                             layer=Layer.SEMANTIC.value,
                                         )
                                         terminal.transition(TerminalState.FAILED, "schema_violation")
-                                else:
+                                elif req.stream:
                                     validation_state = "failed"
                                     err_code = ErrorCode.SCHEMA_VIOLATION.value
+                                else:
+                                    # 非流式：write-once 落 FAILED Trace 后抛出（SCHEMA_VIOLATION 不可重试/fallback，直达 chat()）
+                                    validation_state = "failed"
+                                    err_code = ErrorCode.SCHEMA_VIOLATION.value
+                                    # 内容未交付客户端：终态覆写 FAILED（transition 拒迁已有终态，此处直接覆写保证 Trace 口径）
+                                    terminal.state = TerminalState.FAILED
+                                    terminal.reason = "schema_violation"
+                                    raise DomainError(
+                                        ErrorCode.SCHEMA_VIOLATION,
+                                        f"Output for alias '{req.requested_model}' violated the declared JSON schema.",
+                                        layer=Layer.SEMANTIC,
+                                        stage=Stage.VALIDATE_OUTPUT,
+                                        detail={"bad_output": full_text, "validation_error": vr.error},
+                                    )
                             # L4 业务规则校验：结构化校验之后、终态迁移之前。
                             # 非流式抛出拒绝（不可重试/fallback），流式发 ErrorEvent 终止
                             # （内容已流出不撤回、不重试、不拼接）；audit_only 仅记 Trace 放行。
