@@ -47,6 +47,7 @@ class CallRecord(Base):
     provider_request_id: Mapped[str | None] = mapped_column(String(128), comment="上游请求 ID（与供应商对账用）")
     cost: Mapped[dict | None] = mapped_column(JSON, comment="冻结成本 JSON（分项金额 + price_version 价格版本）")
     content: Mapped[str | None] = mapped_column(Text, comment="输出内容（已按敏感数据策略采样/脱敏）")
+    reasoning_content: Mapped[str | None] = mapped_column(Text, nullable=True, comment="思维链聚合内容（按审计敏感策略处理，none 档为 NULL）")
     semantic_ruleset: Mapped[str | None] = mapped_column(
         String(128),
         comment="语义规则集引用（name@version#hash）：当时按哪版规则判的；未配置规则校验为 NULL",

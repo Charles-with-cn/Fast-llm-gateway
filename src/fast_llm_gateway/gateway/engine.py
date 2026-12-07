@@ -16,6 +16,7 @@ from ..core.config import GatewayConfig, RepairCfg
 from ..domain.errors import ERROR_HTTP_MAP, DomainError, ErrorCode, Layer, Stage
 from ..domain.events import (
     ContentDelta,
+    ReasoningDelta,
     Done,
     ErrorEvent,
     MessageStart,
@@ -273,6 +274,7 @@ class GatewayEngine:
         retry_count: int,
         chain: FallbackChain,
         content: str | None,
+        reasoning_content: str | None,
         run_id: str | None,
         step_id: str | None,
         prompt_info: dict | None,
@@ -306,6 +308,7 @@ class GatewayEngine:
             provider_request_id=provider_request_id,
             cost=cost,
             content=self._audit.sanitize(content),
+            reasoning_content=self._audit.sanitize(reasoning_content),  # 思维链同受敏感策略处理（none 档落 NULL）
             semantic_ruleset=semantic_ruleset,
             semantic_violations=semantic_violations,
         )
@@ -352,6 +355,7 @@ class GatewayEngine:
             chain = FallbackChain(decision)
             last_err: DomainError | None = None
             accumulated: list[str] = []  # 已流出内容累积：中途失败时落审计，保证用户所见与 Trace 一致（仅 ContentDelta；思维链 ReasoningDelta 不入审计内容）
+            reasoning_parts: list[str] = []  # 思维链累积：聚合后独立落 traces.reasoning_content（与 content 平级分离）
             attempt_seq = 0              # 尝试序号：fallback 链全局累计
 
             while (endpoint_id := chain.next()) is not None:
@@ -404,6 +408,8 @@ class GatewayEngine:
                                 elif isinstance(event, ContentDelta):
                                     attempt_parts.append(event.text)
                                     accumulated.append(event.text)
+                                elif isinstance(event, ReasoningDelta):
+                                    reasoning_parts.append(event.text)  # 思维链只聚合留痕，不影响回答累积与结构化校验
                                 elif isinstance(event, UsageEvent):
                                     last_usage = event.usage
                                 elif isinstance(event, Done):
@@ -555,6 +561,7 @@ class GatewayEngine:
                         retry_count=attempt - 1,
                         chain=chain,
                         content="".join(accumulated) if accumulated else None,
+                        reasoning_content="".join(reasoning_parts) if reasoning_parts else None,
                         run_id=run_id,
                         step_id=step_id,
                         prompt_info=prompt_info,

@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：33 个测试文件，185 个测试方法，全部通过。
+当前规模：33 个测试文件，188 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -193,3 +193,6 @@
 | 184 | tests/unit/test_reasoning_stream.py | test_gate_stream_reasoning_counts_as_alive | 思维链=存活信号 | 首个 ReasoningDelta 打点 TTFT 并锁端点，后续失败转 ErrorEvent+FAILED |
 | 185 | tests/unit/test_reasoning_stream.py | test_collect_ignores_reasoning | 聚合忽略思维链 | collect 结果 content 只含回答文本 |
 | 186 | tests/unit/test_reasoning_stream.py | test_reasoning_config_field_removed | reasoning 死字段清理 | YAML 残留 extra=ignore 静默丢弃；Capabilities 无 reasoning 属性 |
+| 187 | tests/unit/test_reasoning_stream.py | test_trace_records_reasoning_separately | 思维链独立落 traces | reasoning_content 为聚合思维链、content 仅含回答（互不混入） |
+| 188 | tests/unit/test_reasoning_stream.py | test_reasoning_content_store_none | none 档同等生效 | store_content=none 时 reasoning_content 与 content 均为 None |
+| 189 | tests/unit/test_reasoning_stream.py | test_reasoning_content_masked | masked 档脱敏 | 思维链中 sk-* 被脱敏为 *** 且原串不出现 |

@@ -45,6 +45,7 @@ class TraceRecord:
     error_detail: str | None = None                     # 失败根因结构明细 JSON（仅审计，不外发客户端）
     error_http_status: int | None = None                # 对外映射的 HTTP 状态码
     provider_request_id: str | None = None              # 上游请求 ID（对账用）
+    reasoning_content: str | None = None                # 思维链聚合内容（与 content 平级独立，同受敏感策略处理）
     # ---- 成本 ----
     cost: CostBreakdown | None = None                   # 成本分解（写入时冻结）
     # ---- 内容（已按敏感策略处理） ----

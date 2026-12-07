@@ -1,10 +1,12 @@
-"""推理流支持回归：ReasoningDelta 解析/出站编码/TTFT 语义/collect 忽略/reasoning 死字段清理。"""
+"""推理流支持回归：ReasoningDelta 解析/出站编码/TTFT 语义/collect 忽略/reasoning 死字段清理/traces 思维链留痕。"""
 from __future__ import annotations
 
 import json
 
 import httpx
 import pytest
+
+from fast_llm_gateway.audit.logger import AuditLogger
 
 from fast_llm_gateway.api.normalizers import chat_completions as chat_norm
 from fast_llm_gateway.core.config import CapabilitiesCfg
@@ -123,3 +125,45 @@ def test_reasoning_config_field_removed():
     assert "reasoning" not in cfg.model_dump()
     caps = Capabilities(api_shapes=[ApiShape.CHAT_COMPLETIONS])
     assert not hasattr(caps, "reasoning")
+
+
+def _reasoning_script(reasoning: str, answer: str) -> list:
+    """构造思维链 + 回答混合的事件脚本（Fake Adapter 用）。"""
+    return [
+        MessageStart(resolved_model="fake-a/model-x"),
+        ReasoningDelta(text=reasoning),
+        ContentDelta(text=answer),
+        UsageEvent(usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)),
+        Done(finish_reason="stop"),
+    ]
+
+
+async def test_trace_records_reasoning_separately(make_engine, make_entry, chat_req, no_real_wait):
+    """验证思维链独立落 traces：reasoning_content 为聚合思维链，content 仅含回答（互不混入）。"""
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [_reasoning_script("hmm think", "answer")])])
+    await engine.chat(chat_req)
+    trace = repo.records[0]
+    assert trace.reasoning_content == "hmm think"
+    assert trace.content == "answer"
+
+
+async def test_reasoning_content_store_none(make_engine, make_entry, chat_req, test_cfg, no_real_wait):
+    """验证 store_content=none 档：思维链与回答同样不落库（均为 None）。"""
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [_reasoning_script("hmm", "answer")])])
+    cfg, _ = test_cfg
+    engine._audit = AuditLogger(cfg.audit.model_copy(update={"store_content": "none"}), repo)
+    await engine.chat(chat_req)
+    trace = repo.records[0]
+    assert trace.reasoning_content is None
+    assert trace.content is None
+
+
+async def test_reasoning_content_masked(make_engine, make_entry, chat_req, no_real_wait):
+    """验证 masked 档（默认）：思维链中的 sk-* 密钥模式被脱敏为 ***。"""
+    engine, repo, _ = make_engine([
+        make_entry("fake-a/model-x", [_reasoning_script("use key sk-abcdef123 to call", "answer")])
+    ])
+    await engine.chat(chat_req)
+    trace = repo.records[0]
+    assert "sk-abcdef123" not in trace.reasoning_content
+    assert "***" in trace.reasoning_content

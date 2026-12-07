@@ -39,6 +39,7 @@ class PgAuditRepo:
                 provider_request_id=record.provider_request_id,
                 cost=record.cost.__dict__ if record.cost else None,
                 content=record.content,
+                reasoning_content=record.reasoning_content,
                 semantic_ruleset=record.semantic_ruleset,
                 semantic_violations=record.semantic_violations,
             ))
