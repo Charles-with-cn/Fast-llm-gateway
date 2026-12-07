@@ -22,7 +22,8 @@
 #
 # 【capabilities 可选字段全集】（provider 级与端点级通用）
 #   api_shapes:     [chat_completions, responses]  原生协议形态（路由硬过滤）
-#   streaming:      true/false  是否支持流式；false 时 Adapter 走非流式+事件合成
+#   streaming:      true/false  是否支持流式；false 时 responses 走非流式+事件合成，
+#                               chat_completions 不支持该端点的流式请求（路由排除）
 #   token_param:    max_tokens / max_completion_tokens / max_output_tokens（命名映射）
 #   json_schema:    native（原生 Schema）/ json_object（仅 JSON 模式）/ none（默认）
 #   tools:          true/false  工具调用
@@ -39,7 +40,8 @@
 #   budget:         total_timeout（总 120s）/ attempt_timeout（单次 60s）/ ttft_timeout（首 token 15s）
 #   routing:        四维评分权重 priority/cost/health/latency（总和必须为 1）
 #   repair:         结构化修复 enabled（默认 false）/ max_attempts（默认 2）
-#   semantic_rules: L4 业务规则引用 [{name, version}]（对应 config/validation/ 下规则集，空=不校验）
+#   semantic_rules: L4 业务规则引用 [{name, version}]（对应 config/validation/ 下规则集，空=不校验；
+#                   version 必须显式指定、禁 latest）
 #
 # 【health】健康状态机
 #   window_size: 50（滑动窗口）/ failure_threshold: 5（连续失败熔断）
@@ -53,6 +55,14 @@
 #   retention_days: 90（审计数据保留期）
 #
 # 【limits】四层许可（获取失败立即 429，不排队）
+#   字段结构：
+#   global_concurrency:                    全局并发槽（默认 200）
+#   provider: {<供应商名>: {concurrency}}  每供应商并发（默认 50）：防止向单一供应商堆积连接
+#   tenant: {rpm, concurrency}             每租户默认速率+并发（默认 60/10）。
+#                                          api_keys.rate_limit（DB）按 Key 覆盖此 rpm——
+#                                          未设覆盖的 Key 用此默认值；桶在租户首次到达时定型，
+#                                          改 DB 覆盖需重启生效
+#   model: {<别名>: {tpm}}                 每别名 TPM 窗口（未配置的别名不启用 TPM）
 #   三个维度正交，缺一不可：
 #   concurrency（并发槽）：同一时刻最多多少个请求在执行。占用整个调用期（含流式全程），
 #                         结束释放。LLM 请求是长连接，只限速率会让在飞请求堆积打爆上游。
