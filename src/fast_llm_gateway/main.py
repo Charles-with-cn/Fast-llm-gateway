@@ -57,7 +57,44 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
         await factory.kw["bind"].dispose()  # 释放异步 engine 连接池
 
 
-app = FastAPI(title="Fast-llm-Gateway", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Fast-llm-Gateway",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None,   # 默认文档禁用：资源引用 cdn.jsdelivr.net，国内不可达，下方替换为国内镜像
+    redoc_url=None,
+)
+
+
+# Swagger UI / ReDoc 资源改用国内 CDN（jsdelivr 国内常被阻断导致 /docs 白屏）
+_SWAGGER_JS = "https://cdn.staticfile.org/swagger-ui/5.11.0/swagger-ui-bundle.js"
+_SWAGGER_CSS = "https://cdn.staticfile.org/swagger-ui/5.11.0/swagger-ui.css"
+_REDOC_JS = "https://registry.npmmirror.com/redoc/2.1.5/files/bundles/redoc.standalone.js"
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_ui():  # type: ignore[no-untyped-def]
+    """Swagger UI 文档页：资源引用国内 staticfile 镜像。"""
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    return get_swagger_ui_html(
+        openapi_url=app.openapi_url or "/openapi.json",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=_SWAGGER_JS,
+        swagger_css_url=_SWAGGER_CSS,
+    )
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc():  # type: ignore[no-untyped-def]
+    """ReDoc 文档页：资源引用 npmmirror 国内镜像。"""
+    from fastapi.openapi.docs import get_redoc_html
+
+    return get_redoc_html(
+        openapi_url=app.openapi_url or "/openapi.json",
+        title=f"{app.title} - ReDoc",
+        redoc_js_url=_REDOC_JS,
+    )
 
 # 模块级装配：存储双模式——DATABASE_URL 已配置用 PG 版（鉴权查表 + 幂等落库），否则内存/env 版
 _session_factory = get_session_factory()

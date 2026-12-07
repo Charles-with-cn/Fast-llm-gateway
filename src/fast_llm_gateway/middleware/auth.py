@@ -16,7 +16,7 @@ from starlette.responses import Response
 
 from ..domain.errors import DomainError, ErrorCode, Layer, Stage
 
-_PUBLIC_PATHS = {"/health", "/health/providers", "/metrics", "/docs", "/openapi.json"}  # 公开路径白名单
+_PUBLIC_PATHS = {"/health", "/health/providers", "/metrics", "/docs", "/redoc", "/openapi.json"}  # 公开路径白名单
 
 
 def _hash_key(raw: str) -> str:
