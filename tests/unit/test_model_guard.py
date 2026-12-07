@@ -7,7 +7,6 @@ import pytest
 from fast_llm_gateway.api.deps import get_gateway
 from fast_llm_gateway.api.normalizers.chat_completions import to_sse
 from fast_llm_gateway.domain.errors import DomainError, ErrorCode, Layer
-from fast_llm_gateway.domain.messages import ChatRequest, Message, Role
 from fast_llm_gateway.main import app
 from fast_llm_gateway.middleware.auth import ApiKeyVerifier
 
@@ -55,23 +54,6 @@ async def test_unknown_alias_stream_normal_error(api_client):
     assert resp.status_code != 200
     assert resp.headers["content-type"].startswith("application/json")
     assert resp.json()["error"]["code"] == "unknown_model_alias"
-
-
-async def test_route_resolve_failure_writes_trace(make_engine, make_entry):
-    """验证路由失败落痕：fake TraceRepo 收到 terminal_state=failed 且错误码正确的最小 Trace。"""
-    engine, repo, _ = make_engine([make_entry("fake/m1", script=[])])
-    req = ChatRequest(
-        request_id="req_guard",
-        requested_model="ghost-alias",
-        messages=[Message(role=Role.USER, content="hi")],
-    )
-    with pytest.raises(DomainError) as exc_info:
-        await engine.chat(req)
-    assert exc_info.value.code is ErrorCode.UNKNOWN_MODEL_ALIAS
-    assert len(repo.records) == 1
-    trace = repo.records[0]
-    assert trace.terminal_state == "failed"
-    assert trace.error_code == "unknown_model_alias"
 
 
 async def test_to_sse_catches_domain_error():

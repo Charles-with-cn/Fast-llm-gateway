@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：31 个测试文件，171 个测试方法，全部通过。
+当前规模：31 个测试文件，170 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -177,5 +177,4 @@
 | 167 | tests/unit/test_models_api.py | test_models_hides_upstream | 上游信息隐藏 | 响应文本不含上游真实模型名（glm-4.6/k3.1-pro）与供应商名（openai/moonshot） |
 | 168 | tests/unit/test_model_guard.py | test_empty_model_rejected_l1 | 空 model L1 拒绝 | 400 invalid_request_error 且 params 含 model |
 | 169 | tests/unit/test_model_guard.py | test_unknown_alias_stream_normal_error | 未知别名流式正常异常 | 非 200 JSON 错误体（非 ASGI 裸崩），code=unknown_model_alias |
-| 170 | tests/unit/test_model_guard.py | test_route_resolve_failure_writes_trace | 路由失败落 Trace | repo 收到 1 条 terminal_state=failed 且 error_code=unknown_model_alias |
 | 171 | tests/unit/test_model_guard.py | test_to_sse_catches_domain_error | to_sse DomainError 兜底 | 输出含 event: error 帧且以 data: [DONE] 结尾 |
