@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：31 个测试文件，170 个测试方法，全部通过。
+当前规模：32 个测试文件，174 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -178,3 +178,7 @@
 | 168 | tests/unit/test_model_guard.py | test_empty_model_rejected_l1 | 空 model L1 拒绝 | 400 invalid_request_error 且 params 含 model |
 | 169 | tests/unit/test_model_guard.py | test_unknown_alias_stream_normal_error | 未知别名流式正常异常 | 非 200 JSON 错误体（非 ASGI 裸崩），code=unknown_model_alias |
 | 171 | tests/unit/test_model_guard.py | test_to_sse_catches_domain_error | to_sse DomainError 兜底 | 输出含 event: error 帧且以 data: [DONE] 结尾 |
+| 172 | tests/unit/test_stream_escapes.py | test_protocol_error_normalized_to_domain_error | 传输异常归一化 | LocalProtocolError → DomainError(CONNECT_ERROR, TRANSPORT)，非裸异常穿透 |
+| 173 | tests/unit/test_stream_escapes.py | test_missing_api_key_named_in_error | 空 Key 前置报错 | DomainError(AUTH_FAILED) 且 message 含缺失环境变量名 |
+| 174 | tests/unit/test_stream_escapes.py | test_gate_stream_normalizes_foreign_exception | gate_stream 防御层 | 首事件前裸异常→DomainError 上抛不占终态；首事件后→ErrorEvent+FAILED |
+| 175 | tests/unit/test_stream_escapes.py | test_end_to_end_exhaustion_emits_sse_error | 端到端耗尽留痕 | 重试/fallback 全失败后 attempts≥2 + SSE error 帧 + [DONE] |

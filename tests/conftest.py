@@ -101,6 +101,13 @@ def chat_req():
 
 
 @pytest.fixture(autouse=True)
+def _fake_provider_keys(monkeypatch):
+    """真实 Adapter 测试默认注入假 Provider Key：空 Key 前置报错（AUTH_FAILED）后构造/调用需要非空环境变量。"""
+    for name in ("NONEXISTENT_KEY", "FAKE_KEY", "FAKE_SECRET"):
+        monkeypatch.setenv(name, "sk-test")
+
+
+@pytest.fixture(autouse=True)
 def _route_config_override(test_cfg):
     """路由别名预检统一注入测试配置：与 make_engine 引擎别名同源，避免 API 测试读真实 config.yaml。"""
     from fast_llm_gateway.api.deps import get_config

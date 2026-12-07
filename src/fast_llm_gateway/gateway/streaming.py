@@ -85,3 +85,20 @@ async def gate_stream(
                 yield ErrorEvent(code=err.code.value, message=err.message, layer=err.layer.value)
             return
         raise  # 首 chunk 前：上抛给 engine 决策重试/fallback，不占用终态
+    except Exception as exc:
+        # 防御层：不变量（Adapter 出口只允许 StreamEvent/DomainError）失效时兜底归一化，按 DomainError 分支语义处理
+        if first_chunk_sent:
+            # 流已开始对外输出：降级为 error 事件终止，终态 FAILED
+            if terminal.transition(TerminalState.FAILED, ErrorCode.INTERNAL.value):
+                yield ErrorEvent(
+                    code=ErrorCode.INTERNAL.value,
+                    message="internal stream error",
+                    layer=Layer.PROVIDER.value,
+                )
+            return
+        # 首 chunk 前：包装为 DomainError 上抛，交引擎重试/fallback
+        raise DomainError(
+            ErrorCode.INTERNAL,
+            f"unexpected stream error: {exc}",
+            layer=Layer.PROVIDER,
+        ) from exc

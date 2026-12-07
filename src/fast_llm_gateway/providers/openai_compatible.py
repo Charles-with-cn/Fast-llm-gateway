@@ -68,15 +68,27 @@ class OpenAICompatibleAdapter:
         self.capabilities = capabilities
         self._provider = provider
         self._model = model
+        # 密钥从环境变量读取，不落日志与审计；缺失时不构建非法 Authorization 头（调用时前置报错）
+        self._api_key = os.environ.get(provider.api_key_env, "")
         self._client = httpx.AsyncClient(
             base_url=provider.base_url,
-            headers={
-                # 密钥从环境变量读取，不落日志与审计
-                "Authorization": f"Bearer {os.environ.get(provider.api_key_env, '')}",
-            },
+            headers={"Authorization": f"Bearer {self._api_key}"} if self._api_key else {},
             timeout=provider.timeout,
             transport=transport,
         )
+
+    def _ensure_api_key(self) -> None:
+        """调用前校验 API Key：空/缺失时直接报出缺失的环境变量名。
+
+        错误码选 AUTH_FAILED：不在 RETRYABLE（配置事故重试无意义），
+        在 FALLBACKABLE（换 Provider 即换凭证，fallback 语义成立）。
+        """
+        if not self._api_key:
+            raise DomainError(
+                ErrorCode.AUTH_FAILED,
+                f"provider API key env '{self._provider.api_key_env}' is not set or empty.",
+                layer=Layer.PROVIDER,
+            )
 
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """Chat 形态调用：按端点能力声明动态选择流式/非流式上游请求。"""
@@ -94,6 +106,7 @@ class OpenAICompatibleAdapter:
 
     async def _chat_stream_sse(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """流式端点：SSE 增量解析路径，逐 chunk 归一化为标准事件。"""
+        self._ensure_api_key()
         payload = self._to_provider_payload(req)
         try:
             async with self._client.stream("POST", "/chat/completions", json=payload) as resp:
@@ -134,9 +147,22 @@ class OpenAICompatibleAdapter:
             raise DomainError(ErrorCode.TIMEOUT, str(exc), layer=Layer.TRANSPORT) from exc
         except httpx.ConnectError as exc:
             raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+        except httpx.HTTPError as exc:
+            # 其余传输异常（LocalProtocolError/ReadError/RemoteProtocolError 等）统一归一化为传输层错误
+            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+        except DomainError:
+            raise  # 已归一化的领域错误（畸形 chunk / 未知事件等）原样上抛
+        except Exception as exc:
+            # 兜底：Adapter 出口不变量——只允许 StreamEvent 或 DomainError；未知异常归为 provider 层错误
+            raise DomainError(
+                ErrorCode.PROVIDER_ERROR,
+                f"unexpected adapter error: {exc}",
+                layer=Layer.PROVIDER,
+            ) from exc
 
     async def _chat_once(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """非流式端点：单次请求 + 事件合成；该端点 TTFT≈总延迟，统计时标注来源。"""
+        self._ensure_api_key()
         payload = self._to_provider_payload(req)
         payload["stream"] = False
         payload.pop("stream_options", None)
@@ -146,6 +172,16 @@ class OpenAICompatibleAdapter:
             raise DomainError(ErrorCode.TIMEOUT, str(exc), layer=Layer.TRANSPORT) from exc
         except httpx.ConnectError as exc:
             raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+        except httpx.HTTPError as exc:
+            # 其余传输异常（LocalProtocolError/ReadError 等）统一归一化为传输层错误
+            raise DomainError(ErrorCode.CONNECT_ERROR, str(exc), layer=Layer.TRANSPORT) from exc
+        except Exception as exc:
+            # 兜底：Adapter 出口不变量——只允许 StreamEvent 或 DomainError；未知异常归为 provider 层错误
+            raise DomainError(
+                ErrorCode.PROVIDER_ERROR,
+                f"unexpected adapter error: {exc}",
+                layer=Layer.PROVIDER,
+            ) from exc
         if resp.status_code != 200:
             raise self._classify_http_error(resp.status_code, resp.text[:500], resp.headers)
         try:
