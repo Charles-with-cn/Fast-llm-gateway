@@ -64,6 +64,7 @@ class AttemptRecord:
     model: str                                # 本跳上游模型
     layer_failed: str | None = None           # 失败层级（None 表示成功）
     error_code: str | None = None             # 失败错误码
+    error_message: str | None = None          # 失败根因短文本（入库前截断 500 字符；成功为 None）
     latency_ms: int = 0                       # 本跳耗时
     parent_attempt_id: int | None = None      # 修复调用关联原调用
 
@@ -114,9 +115,11 @@ class AuditLogger:
             logger.warning("trace write failed", exc_info=True)
 
     async def record_attempt(self, attempt: AttemptRecord) -> None:
-        """写入单次尝试记录：与 record 同样的异常隔离。"""
+        """写入单次尝试记录：与 record 同样的异常隔离；error_message 截断 500 字符防爆列宽。"""
         if self._repo is None:
             return  # 未接入持久化：静默跳过
+        if attempt.error_message is not None:
+            attempt.error_message = attempt.error_message[:500]
         try:
             await self._repo.insert_attempt(attempt)
         except Exception:

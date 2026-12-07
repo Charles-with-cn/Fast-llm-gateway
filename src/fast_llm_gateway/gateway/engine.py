@@ -507,7 +507,7 @@ class GatewayEngine:
                             err_code = err.code.value
                             last_err = err
                             self._health.record_result(endpoint_id, False)
-                            # 失败跳：记录尝试明细（层级 + 错误码）
+                            # 失败跳：记录尝试明细（层级 + 错误码 + 根因短文本）
                             await self._audit.record_attempt(AttemptRecord(
                                 call_id=req.request_id,
                                 attempt_no=attempt_seq,
@@ -515,6 +515,7 @@ class GatewayEngine:
                                 model=entry.model,
                                 layer_failed=err.layer.value,
                                 error_code=err.code.value,
+                                error_message=err.message,
                                 latency_ms=int((time.monotonic() - attempt_started) * 1000),
                             ))
                             if retry.should_retry(err, attempt):

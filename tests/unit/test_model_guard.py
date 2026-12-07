@@ -1,10 +1,14 @@
-"""model 守卫回归：空 model 拦截、未知别名正常异常（修复流式 200 已发后 ASGI 裸崩）、路由失败落 Trace、to_sse DomainError 兜底。"""
+"""model 守卫回归：空 model 拦截、未知别名正常异常（修复流式 200 已发后 ASGI 裸崩）、to_sse DomainError 兜底、detail 信息分级留痕。"""
 from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from fast_llm_gateway.api.deps import get_gateway
+from fast_llm_gateway.api.errors import domain_error_handler
 from fast_llm_gateway.api.normalizers.chat_completions import to_sse
 from fast_llm_gateway.domain.errors import DomainError, ErrorCode, Layer
 from fast_llm_gateway.main import app
@@ -67,3 +71,36 @@ async def test_to_sse_catches_domain_error():
     frames = [frame async for frame in to_sse(failing())]
     assert any(frame.startswith("event: error") for frame in frames)
     assert frames[-1] == "data: [DONE]\n\n"
+
+
+async def test_domain_error_handler_logs_detail(caplog):
+    """验证请求级拒绝日志带 detail：detail 非空时根因（如 last_error）进入 warning 记录（仅日志，不外发客户端）。"""
+    err = DomainError(
+        ErrorCode.ALL_PROVIDERS_EXHAUSTED,
+        "All providers exhausted.",
+        layer=Layer.PROVIDER,
+        detail={"last_error": "provider API key env 'KIMI_API_KEY' is not set or empty."},
+    )
+    request = SimpleNamespace(state=SimpleNamespace(request_id="req_detail"))
+    with caplog.at_level(logging.WARNING, logger="fast_llm_gateway.api.errors"):
+        response = await domain_error_handler(request, err)  # type: ignore[arg-type]
+    record = next(r for r in caplog.records if "request rejected" in r.getMessage())
+    text = record.getMessage()
+    assert "detail=" in text
+    assert "KIMI_API_KEY" in text
+    assert "KIMI_API_KEY" not in str(response.body)  # detail 仍不外发客户端
+
+
+async def test_attempt_record_carries_error_message(make_engine, make_entry, chat_req, no_real_wait):
+    """验证失败跳 AttemptRecord 携带根因 error_message，且超长消息截断 500 字符。"""
+    long_message = "upstream exploded: " + "x" * 600
+    error = DomainError(ErrorCode.PROVIDER_5XX, long_message, layer=Layer.PROVIDER)
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [error])])
+    req = chat_req.model_copy(update={"requested_model": "agent-structured"})  # 无 fallback 链，单端点重试后耗尽
+    with pytest.raises(DomainError):
+        await engine.chat(req)
+    assert repo.attempts, "失败跳应有 attempt 记录"
+    attempt = repo.attempts[0]
+    assert attempt.error_message is not None
+    assert attempt.error_message.startswith("upstream exploded: ")
+    assert len(attempt.error_message) == 500  # 超长截断

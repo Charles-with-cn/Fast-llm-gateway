@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：32 个测试文件，174 个测试方法，全部通过。
+当前规模：32 个测试文件，176 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -182,3 +182,5 @@
 | 173 | tests/unit/test_stream_escapes.py | test_missing_api_key_named_in_error | 空 Key 前置报错 | DomainError(AUTH_FAILED) 且 message 含缺失环境变量名 |
 | 174 | tests/unit/test_stream_escapes.py | test_gate_stream_normalizes_foreign_exception | gate_stream 防御层 | 首事件前裸异常→DomainError 上抛不占终态；首事件后→ErrorEvent+FAILED |
 | 175 | tests/unit/test_stream_escapes.py | test_end_to_end_exhaustion_emits_sse_error | 端到端耗尽留痕 | 重试/fallback 全失败后 attempts≥2 + SSE error 帧 + [DONE] |
+| 176 | tests/unit/test_model_guard.py | test_domain_error_handler_logs_detail | detail 进日志不进客户端 | warning 记录含 detail= 与 last_error 根因；响应体不含 detail |
+| 177 | tests/unit/test_model_guard.py | test_attempt_record_carries_error_message | AttemptRecord 根因留痕 | 失败跳 error_message 带根因文本；超长消息截断 500 字符 |

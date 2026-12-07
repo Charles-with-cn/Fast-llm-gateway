@@ -70,6 +70,7 @@ class CallAttempt(Base):
     model: Mapped[str | None] = mapped_column(String(128), comment="本跳上游模型")
     layer_failed: Mapped[str | None] = mapped_column(String(16), comment="失败层级（transport/provider/protocol/semantic；成功为 NULL）")
     error_code: Mapped[str | None] = mapped_column(String(64), comment="本跳错误码（成功为 NULL）")
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True, comment="失败根因短文本（截断 500）")
     latency_ms: Mapped[int | None] = mapped_column(Integer, comment="本跳耗时（毫秒）")
     parent_attempt_id: Mapped[int | None] = mapped_column(BigInteger, comment="修复调用关联的原尝试 ID")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), comment="记录创建时间")

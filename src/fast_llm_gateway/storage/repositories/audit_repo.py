@@ -53,6 +53,7 @@ class PgAuditRepo:
                 model=attempt.model,
                 layer_failed=attempt.layer_failed,
                 error_code=attempt.error_code,
+                error_message=attempt.error_message,
                 latency_ms=attempt.latency_ms,
                 parent_attempt_id=attempt.parent_attempt_id,
             ))

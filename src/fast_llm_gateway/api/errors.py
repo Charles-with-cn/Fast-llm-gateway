@@ -70,8 +70,8 @@ async def domain_error_handler(request: Request, exc: DomainError) -> JSONRespon
     status, body = exc.to_openai_body(request_id)
     # 统一留痕：所有请求级拒绝（未知别名/限流/能力缺口等）控制台单行 warning，可按 request_id 检索
     logger.warning(
-        "request rejected: code=%s http=%s request_id=%s message=%s",
-        exc.code.value, status, request_id, exc.message,
+        "request rejected: code=%s http=%s request_id=%s message=%s detail=%s",
+        exc.code.value, status, request_id, exc.message, exc.detail or None,
     )
     headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
     return JSONResponse(status_code=status, content=body, headers=headers)
