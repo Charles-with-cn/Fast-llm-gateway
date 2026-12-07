@@ -18,7 +18,7 @@ from ...storage.models import ApiKey
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
-@router.get("/prompts")
+@router.get("/prompts", summary="Prompt 注册表查询")
 async def list_prompts(registry=Depends(get_prompt_registry)) -> list[dict]:  # type: ignore[no-untyped-def]
     """列出模板注册表全部条目（name/version/content_hash），只读不写。"""
     return registry.list()
@@ -48,7 +48,7 @@ class CreateKeyRequest(BaseModel):
     rate_limit: int = Field(default=60, gt=0, description="该密钥的租户 RPM 上限")
 
 
-@router.post("/keys", status_code=201)
+@router.post("/keys", status_code=201, summary="创建 API 密钥")
 async def create_key(
     body: CreateKeyRequest,
     request: Request,
@@ -70,7 +70,7 @@ async def create_key(
     return {"id": row.id, "key": raw_key, "name": row.name, "rate_limit": row.rate_limit}
 
 
-@router.get("/keys")
+@router.get("/keys", summary="密钥列表")
 async def list_keys(request: Request, _: None = Depends(_require_admin)) -> list[dict]:
     """列出全部密钥：id/name/rate_limit/is_active（不含哈希，更不含明文）。"""
     factory = _session_factory(request)
@@ -82,7 +82,7 @@ async def list_keys(request: Request, _: None = Depends(_require_admin)) -> list
     ]
 
 
-@router.post("/keys/{key_id}/deactivate")
+@router.post("/keys/{key_id}/deactivate", summary="停用密钥")
 async def deactivate_key(
     key_id: int,
     request: Request,

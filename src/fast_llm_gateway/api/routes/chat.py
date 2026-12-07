@@ -11,7 +11,7 @@ from ...schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 router = APIRouter(prefix="/v1", tags=["openai"])
 
 
-@router.post("/chat/completions", response_model=ChatCompletionResponse)
+@router.post("/chat/completions", response_model=ChatCompletionResponse, summary="对话补全（Messages/Prompt 双模式）")
 async def chat_completions(
     body: ChatCompletionRequest,
     request: Request,

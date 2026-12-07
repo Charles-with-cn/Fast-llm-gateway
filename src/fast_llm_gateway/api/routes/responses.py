@@ -11,7 +11,7 @@ from ...schemas.responses import ResponsesApiRequest, ResponsesApiResponse
 router = APIRouter(prefix="/v1", tags=["openai"])
 
 
-@router.post("/responses", response_model=ResponsesApiResponse)
+@router.post("/responses", response_model=ResponsesApiResponse, summary="Responses 形态调用")
 async def responses(
     body: ResponsesApiRequest,
     request: Request,
