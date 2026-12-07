@@ -174,8 +174,12 @@ Gateway 无 Run 概念（Run/重放/任务持久化归 Harness）：
 ### 5.5 Structured Output
 
 - **两层保证**：请求带 JSON Schema（供应商约束）+ 返回后 jsonschema 本地校验（L4，供应商保证 ≠ 应用层安全）
+- **校验档位**：`json_schema` 档全量校验；`json_object` 档 parse-only 校验（合法 JSON 且非空），不存在"声明不校验"的档
 - **流式由客户端选择，网关不强制缓冲**；校验在流结束后执行
+- **write-once 校验（非流式）**：校验在 `_run` 内完成，校验结论先于 Trace 落库（落库即终态）；失败 raise `SCHEMA_VIOLATION`（detail 携坏输出供修复与取证），由 `chat()` 修复循环接管；流式维持行内修复/ErrorEvent
+- **交付规范化**：剥 Markdown 围栏后以规范 JSON 交付——流式发 `Notice(output_normalized)` + 重发规范文本；非流式 `collect()` 识别该 Notice 重置聚合
 - **修复（网关自治、有限边界）**：固定模板（仅 Schema + 错误摘要）、新 call_id 关联 parent、共享请求预算、`repair.max_attempts` 上限（默认 2）、修复后重新校验、失败返回 `schema_violation` 明确错误，绝不退回未校验内容
+- **断流口径**：无终结事件耗尽 → `UPSTREAM_TRUNCATED`（502，可重试可 fallback）；已流出内容 → ErrorEvent + FAILED；`[DONE]` 无 finish 时合成 `Done("stop")` 防误判
 - **通知机制**：流式修复前发 SSE 注释行 `: {"type":"notice","reason":"schema_repair","attempt":N}`，标准 SDK 无感；客户端收到 notice 后丢弃此前累积内容
 
 ### 5.6 Trace 异常隔离
@@ -187,7 +191,7 @@ Gateway 无 Run 概念（Run/重放/任务持久化归 Harness）：
 | 层 | 内容 | 重试 | Fallback |
 |---|---|---|---|
 | L1 Transport | DNS、超时、连接中断 | ✅ | 重试耗尽后 ✅ |
-| L2 Provider | 429、5xx、认证失败 | 429/5xx ✅；认证 ❌ | 认证失败直接 ✅ |
+| L2 Provider | 429、5xx、认证失败、上游 4xx（UPSTREAM_4XX：归并对外 400，不重试不 fallback；AUTH_FAILED 维持 502） | 429/5xx ✅；认证/上游 4xx ❌ | 认证失败直接 ✅；上游 4xx ❌ |
 | L3 Protocol | 缺 choices、未知事件、畸形 chunk | ❌ | ✅ |
 | L4 Semantic | Schema 与业务规则 | ❌ | 可配置 |
 
@@ -282,21 +286,31 @@ aliases:
     semantic_rules: []
 
 health: { window_size: 50, failure_threshold: 5, cooldown_seconds: 30, half_open_probes: 1 }
-rate_limit_rpm: 60
+
+limits:
+  global_concurrency: 200
+  provider: { <供应商名>: { concurrency: 50 } }
+  tenant: { rpm: 60, concurrency: 10 }     # api_keys.rate_limit（DB）按 Key 覆盖 rpm，变更即时生效（懒式热更新）
+  model: { <别名>: { tpm: 100000 } }        # 模型级 TPM：准入估算扣减 + usage 对账修正，按别名独立记账
 ```
 
 启动校验：schema + 引用完整性（端点存在且 active、权重和为 1、Bundle 不可变校验），失败拒绝启动。`policy_version` = 配置 sha256。
 
 ## 11. 数据模型（PostgreSQL，已落地）
 
-五表由 Alembic 初始迁移建立（`alembic upgrade head`，URL 只走 `DATABASE_URL` env）：
+五表由 Alembic 迁移链（0001 初始 → 0002 表注释 → 0003-0005 增量列）建立（`alembic upgrade head`，URL 只走 `DATABASE_URL` env）：
 
 ```
 call_records        # 调用 Trace 九维度：call_id(唯一)、run_id/step_id、requested_model、
                     # provider/resolved_model、usage、latency_breakdown、retry_count、
                     # fallback_chain、finish_reason、terminal_state、output_validation、
-                    # error_*、cost（写入冻结）、content（脱敏后）、semantic_ruleset、semantic_violations
+                    # error_*、error_detail（失败根因结构明细，仅审计）、
+                    # reasoning_content（思维链聚合，与 content 平级分离，同受敏感策略处理）、
+                    # cost（写入冻结）、content（脱敏后）、semantic_ruleset、semantic_violations
+                    # terminal_state：completed/failed/cancelled；审计层另有 rejected 终态
+                    # （许可拒绝 429，无端点记录：provider/resolved_model 为空）
 call_attempts       # 单次尝试：attempt_no、provider、model、layer_failed、error_code、latency、
+                    # error_message（失败根因短文本）、error_detail（结构明细 JSON）、
                     # parent_attempt_id（修复调用关联）
 route_decisions     # 决策记录（Eval 数据契约）：candidates、rejected、scores、ordered、policy_version
 api_keys            # 调用方凭证（只存哈希）：key_hash(唯一)、name、rate_limit(rpm)、is_active
@@ -331,7 +345,7 @@ idempotency_keys    # 幂等键（TTL 24h 惰性清理）：key(唯一)、finger
 ## 13. 实现阶段待定项
 
 - ~~L4 流后校验失败动作~~（已决）：默认仅记录审计（audit_only），可按规则配置截断（truncate → 422 / 流式 ErrorEvent 终止），见 §6
-- 限流：内存令牌桶，Redis 留扩展口
+- ~~限流~~（已落地）：四层许可（全局并发/租户 RPM+并发/供应商并发/模型 TPM 滑动窗口）；TPM 准入估算 + usage 对账；`api_keys.rate_limit` 覆盖懒式热更新（改 DB 免重启）；Redis 留扩展口
 - ~~密钥发放~~（已决）：`POST /admin/keys` 创建（明文仅首次返回，库只存 sha256 哈希）、`GET /admin/keys` 列表（不含哈希）、`POST /admin/keys/{id}/deactivate` 停用；`GATEWAY_ADMIN_KEY` 引导，未配置接口关闭（404）
 - ~~Responses 形态的响应翻译器补全~~（已决）：出站编码器已落地（to_sse 状态机 + from_domain），事件映射见 §4.4
 - 能力声明错误兜底：不做启动探针，由 L2/L3 → 健康状态机自愈

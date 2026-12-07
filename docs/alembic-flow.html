@@ -53,9 +53,9 @@
   <div class="arrow"></div>
   <div class="node db"><b>查询 alembic_version 表</b><small>确定当前数据库版本（首次为空）</small></div>
   <div class="arrow"></div>
-  <div class="node mig"><b>加载并执行 versions/0001_initial.py</b><small>upgrade()：op.create_table × 5 + 索引<br>call_records / call_attempts / route_decisions / api_keys / idempotency_keys</small></div>
+  <div class="node mig"><b>按序执行 versions/ 迁移链（0001 → 0005）</b><small>0001 五表初始（op.create_table × 5 + 索引）→ 0002 表注释 → 0003 call_attempts.error_message<br>→ 0004 error_detail（call_records / call_attempts 双表）→ 0005 call_records.reasoning_content</small></div>
   <div class="arrow"></div>
-  <div class="node db"><b>写入版本号 → 进程退出</b><small>alembic_version = 0001；迁移是一次性动作，执行完即结束</small></div>
+  <div class="node db"><b>写入版本号 → 进程退出</b><small>alembic_version = 0005；迁移是一次性动作，执行完即结束</small></div>
 </div>
 <div class="note">
   离线校验：<code>alembic upgrade head --sql</code> 只把 DDL 打印到 stdout（不连数据库、不落盘），用于审查建表语句。
