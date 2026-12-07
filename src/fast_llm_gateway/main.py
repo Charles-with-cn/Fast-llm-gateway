@@ -11,8 +11,9 @@ load_dotenv()
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.security import APIKeyHeader, HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .api.deps import get_session_factory
@@ -72,9 +73,15 @@ _SWAGGER_CSS = "https://cdn.staticfile.org/swagger-ui/5.11.0/swagger-ui.css"
 _REDOC_JS = "https://registry.npmmirror.com/redoc/2.1.5/files/bundles/redoc.standalone.js"
 
 
+# Swagger 授权方案声明：仅声明进 OpenAPI 使 Swagger UI 显示 Authorize 按钮。
+# auto_error=False 不做任何校验——鉴权仍由 AuthMiddleware 单一执行，此处只为文档与调试体验。
+_bearer_scheme = HTTPBearer(auto_error=False, description="网关 API Key（粘贴 Key 本体，自动加 Bearer 前缀）")
+_admin_key_scheme = APIKeyHeader(name="X-Admin-Key", auto_error=False, description="管理接口引导 Key")
+
+
 @app.get("/docs", include_in_schema=False)
 async def swagger_ui():  # type: ignore[no-untyped-def]
-    """Swagger UI 文档页：资源引用国内 staticfile 镜像。"""
+    """Swagger UI 文档页：资源引用国内 staticfile 镜像；授权信息刷新后保留。"""
     from fastapi.openapi.docs import get_swagger_ui_html
 
     return get_swagger_ui_html(
@@ -82,6 +89,7 @@ async def swagger_ui():  # type: ignore[no-untyped-def]
         title=f"{app.title} - Swagger UI",
         swagger_js_url=_SWAGGER_JS,
         swagger_css_url=_SWAGGER_CSS,
+        swagger_ui_parameters={"persistAuthorization": True},  # 刷新页面授权不丢失
     )
 
 
@@ -122,8 +130,9 @@ app.add_exception_handler(DomainError, domain_error_handler)  # type: ignore[arg
 app.add_middleware(AuthMiddleware)
 app.add_middleware(BaseHTTPMiddleware, dispatch=request_id_middleware)
 
-app.include_router(chat.router)
-app.include_router(responses.router)
-app.include_router(models.router)
-app.include_router(admin.router)
+# 受保护路由挂载安全方案声明（Swagger Authorize 按钮生效；公开路由不挂）
+app.include_router(chat.router, dependencies=[Depends(_bearer_scheme)])
+app.include_router(responses.router, dependencies=[Depends(_bearer_scheme)])
+app.include_router(models.router, dependencies=[Depends(_bearer_scheme)])
+app.include_router(admin.router, dependencies=[Depends(_admin_key_scheme)])
 app.include_router(health.router)
