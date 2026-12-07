@@ -33,6 +33,10 @@ def _database_url() -> str:
 
 def run_migrations_offline() -> None:
     """离线迁移：--sql 模式生成 DDL 脚本，不连接数据库。"""
+    # 离线 SQL 以 UTF-8 输出：Windows 控制台默认 GBK，重定向 .sql 文件必须是 UTF-8（中文注释）
+    import sys
+
+    sys.stdout.reconfigure(encoding="utf-8")
     context.configure(
         url=_database_url(),
         target_metadata=target_metadata,
