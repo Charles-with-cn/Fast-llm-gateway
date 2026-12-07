@@ -2,6 +2,9 @@
 
 双模式：DATABASE_URL 已配置 → DB 模式（api_keys 表哈希查表 + 租户身份）；
 未配置 → env 模式（GATEWAY_API_KEYS 明文哈希集合，开发态）。
+
+管理面独立：/admin/* 路径不做 Bearer 校验，由路由层 _require_admin（X-Admin-Key）
+独立把关——调用面与管理面是两套身份体系，且避免空表时无法引导首把 Key 的鸡生蛋问题。
 """
 from __future__ import annotations
 
@@ -77,8 +80,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
     """鉴权中间件：Bearer Key 校验，失败翻译为 OpenAI 兼容错误体（不重试）。"""
 
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
-        """白名单放行 → 取 Bearer Key → 校验失败返回 401 错误体。"""
-        if request.url.path in _PUBLIC_PATHS:
+        """白名单/admin 面放行 → 取 Bearer Key → 校验失败返回 401 错误体。"""
+        if request.url.path in _PUBLIC_PATHS or request.url.path.startswith("/admin/"):
+            # admin 面由路由层 _require_admin（X-Admin-Key）独立把关：
+            # 管理面与调用面身份分离，且 DB 空表时首把 Key 可引导（无鸡生蛋）。
             return await call_next(request)
         authorization = request.headers.get("Authorization", "")
         key = authorization.removeprefix("Bearer ").strip()

@@ -81,3 +81,15 @@ async def test_wrong_admin_key_401(admin_api):
         resp = await client.post("/admin/keys", json={"name": "x"},
                                  headers={"X-Admin-Key": "wrong"})
     assert resp.status_code == 401
+
+
+async def test_admin_bypasses_bearer_in_db_mode(admin_api, session_factory):
+    """验证管理面独立：DB 模式空表（无任何合法 Bearer Key）时，仅凭 X-Admin-Key 可创建首把 Key。"""
+    client, _ = admin_api
+    # DB 模式恒强制鉴权；空表 = 不存在任何可通过 Bearer 校验的 Key（引导场景）
+    app.state.api_key_verifier = ApiKeyVerifier(session_factory)
+    async with client:
+        resp = await client.post("/admin/keys", json={"name": "bootstrap"},
+                                 headers=_ADMIN_HEADERS)  # 注意：无 Authorization 头
+    assert resp.status_code == 201
+    assert resp.json()["key"].startswith("gw-")

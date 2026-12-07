@@ -172,3 +172,4 @@
 | 162 | tests/unit/test_dotenv_loading.py | test_env_file_loaded | .env 加载生效 | tmp .env 写入后 load_dotenv 返回 True 且变量进入 os.environ |
 | 163 | tests/unit/test_dotenv_loading.py | test_real_env_takes_precedence | 真实 env 优先 | 同名变量已存在时 .env 值不覆盖（override=False） |
 | 164 | tests/unit/test_dotenv_loading.py | test_missing_env_file_silent | 缺文件静默 | load_dotenv 返回 False 不报错，变量不注入 |
+| 165 | tests/unit/test_admin_keys.py | test_admin_bypasses_bearer_in_db_mode | 管理面独立引导 | DB 模式空表（无任何合法 Bearer）时仅凭 X-Admin-Key 创建首把 Key 返回 201 |
