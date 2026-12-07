@@ -21,15 +21,15 @@ KNOWN_UNSUPPORTED_RESPONSES_PARAMS = {
 class ResponsesApiRequest(StrictModel):
     """Responses 请求。model 为逻辑别名。"""
 
-    model: str
-    input: str | list[ChatMessage]          # 纯文本输入或消息列表
-    instructions: str | None = None         # 系统级指令
-    stream: bool = False
-    max_output_tokens: int | None = Field(None, gt=0)
-    temperature: float | None = Field(None, ge=0, le=2)
-    top_p: float | None = Field(None, ge=0, le=1)
-    tools: list[Tool] | None = None
-    tool_choice: Literal["auto", "none", "required"] | None = None
+    model: str = Field(description="逻辑模型别名（非上游模型名，实际端点由网关路由决定）")
+    input: str | list[ChatMessage] = Field(description="输入：纯文本或消息列表")
+    instructions: str | None = Field(None, description="系统级指令（最高优先级行为约束）")
+    stream: bool = Field(False, description="是否流式输出（SSE）")
+    max_output_tokens: int | None = Field(None, gt=0, description="最大输出 token 数")
+    temperature: float | None = Field(None, ge=0, le=2, description="采样温度，越高越发散")
+    top_p: float | None = Field(None, ge=0, le=1, description="核采样概率阈值")
+    tools: list[Tool] | None = Field(None, description="可用工具列表")
+    tool_choice: Literal["auto", "none", "required"] | None = Field(None, description="工具调用策略")
 
 
 class ResponsesUsageDetails(BaseModel):

@@ -44,8 +44,8 @@ def _session_factory(request: Request):  # type: ignore[no-untyped-def]
 class CreateKeyRequest(BaseModel):
     """创建密钥请求体。"""
 
-    name: str = Field(min_length=1, max_length=128)  # 密钥名称（标识调用方）
-    rate_limit: int = Field(default=60, gt=0)        # 每 Key RPM 上限
+    name: str = Field(min_length=1, max_length=128, description="密钥名称（标识调用方）")
+    rate_limit: int = Field(default=60, gt=0, description="该密钥的租户 RPM 上限")
 
 
 @router.post("/keys", status_code=201)
