@@ -65,7 +65,7 @@ async def test_adapter_parses_reasoning_chunk():
     adapter = _make_adapter(lambda request: httpx.Response(200, content=body))
     events = [event async for event in adapter.chat_stream(_req())]
     kinds = [type(event) for event in events]
-    assert kinds == [MessageStart, ReasoningDelta, ContentDelta]
+    assert kinds == [MessageStart, ReasoningDelta, ContentDelta, Done]  # [DONE] 无 finish chunk 时合成终结事件
     assert events[1].text == "hmm" and events[2].text == "hi"
 
 

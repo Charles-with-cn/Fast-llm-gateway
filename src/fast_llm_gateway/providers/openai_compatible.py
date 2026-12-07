@@ -151,11 +151,15 @@ class OpenAICompatibleAdapter:
                     resolved_model=self.name,
                     provider_request_id=resp.headers.get("x-request-id"),
                 )
+                done_sent = False  # 终结事件跟踪：部分供应商只发 [DONE] 不发 finish chunk
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue  # 跳过注释/空行等非数据行
                     data = line[len("data:"):].strip()
                     if data == "[DONE]":
+                        if not done_sent:
+                            # 协议完整终结但无 finish chunk：合成终结事件，防误判断流
+                            yield Done(finish_reason="stop")
                         return
                     try:
                         chunk = json.loads(data)
@@ -176,6 +180,8 @@ class OpenAICompatibleAdapter:
                             detail={"summary": data[:200]},  # 事件摘要只进内部
                         )
                     async for event in self._chunk_to_events(chunk):
+                        if isinstance(event, Done):
+                            done_sent = True
                         yield event
 
     async def _chat_once(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:

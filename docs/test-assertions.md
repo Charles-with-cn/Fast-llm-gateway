@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：34 个测试文件，197 个测试方法，全部通过。
+当前规模：34 个测试文件，205 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -205,3 +205,11 @@
 | 196 | tests/unit/test_responses_adapter.py | test_usage_mapping | usage 映射 | input/output/total + cached/reasoning 四值正确 |
 | 197 | tests/unit/test_responses_adapter.py | test_once_fallback_synthesis | 非流式兜底合成 | reasoning/message/function_call items → ReasoningDelta/ContentDelta/ToolCallDelta 序列 |
 | 198 | tests/unit/test_responses_adapter.py | test_engine_responses_end_to_end | 引擎端到端 | Responses 能力端点 engine.responses() 聚合 AssistantResult（content/usage 正确） |
+| 199 | tests/structured/test_structured_output.py | test_json_object_invalid_rejected | json_object 非法 JSON 拒绝 | parse-only 校验失败进修复，耗尽抛 schema_violation |
+| 200 | tests/structured/test_structured_output.py | test_json_object_empty_rejected | json_object 空正文拒绝 | 空白正文校验失败进修复，耗尽抛 schema_violation |
+| 201 | tests/structured/test_structured_output.py | test_stream_fenced_json_normalized | 流式交付规范化 | Notice(output_normalized) + 规范化 ContentDelta（无围栏），终态 completed |
+| 202 | tests/structured/test_structured_output.py | test_nonstream_fenced_json_normalized | 非流式交付规范化 | 正文为规范化 JSON（无围栏），Adapter 仅调用 1 次（不进修复） |
+| 203 | tests/structured/test_structured_output.py | test_clean_json_untouched | 干净 JSON 零扰动 | 无 Notice，流式/非流式正文原样交付 |
+| 204 | tests/unit/test_stream_escapes.py | test_truncated_after_content_emits_error_event | 断流已流出口径 | 无 Done 耗尽 → ErrorEvent(upstream_truncated) + 终态 failed |
+| 205 | tests/unit/test_stream_escapes.py | test_truncated_before_content_raises_retryable | 断流未流出口径 | UPSTREAM_TRUNCATED 上抛且 retryable=True，不占终态 |
+| 206 | tests/unit/test_stream_escapes.py | test_done_marker_synthesizes_terminal | [DONE] 合成终结事件 | 无 finish chunk 时合成 Done(stop)，终态 COMPLETED 不误判断流 |

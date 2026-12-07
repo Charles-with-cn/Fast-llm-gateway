@@ -49,11 +49,13 @@ async def gate_stream(
     - 首个内容事件之前：DomainError 原样上抛（engine 可重试/fallback），不迁移终态
     - 首个内容事件之后：异常翻译为 ErrorEvent 终止流，终态 FAILED（禁止换模型拼接续写）
     - 调用方断开（GeneratorExit/CancelledError）：终态 CANCELLED，关闭上游流同步取消调用
-    - 正常耗尽：终态 COMPLETED；首内容事件回调 on_ttft，超 ttft_timeout 抛 TIMEOUT
+    - 收到 Done 方记 COMPLETED；无 Done 耗尽按断流处理（已流出 → error 帧 + FAILED；未流出 → UPSTREAM_TRUNCATED 上抛交重试/fallback）
+    - 首内容事件回调 on_ttft，超 ttft_timeout 抛 TIMEOUT
     """
     started = time.monotonic()
     first_chunk_sent = False   # 首 chunk 闸门标志：决定是否还允许 fallback
     ttft_recorded = False
+    saw_done = False           # 终结事件标志：无 Done 耗尽 = 断流
     try:
         async for event in stream:
             # 首个内容/思维链事件到达：打点 TTFT（思考=存活信号），超预算则在输出前抛超时
@@ -71,8 +73,26 @@ async def gate_stream(
             # 思维链流出同样锁端点：禁止换模型拼接两家的思维链与回答
             if isinstance(event, (ContentDelta, ToolCallDelta, ReasoningDelta, UsageEvent, Done)):
                 first_chunk_sent = True
+            if isinstance(event, Done):
+                saw_done = True
             yield event
-        terminal.transition(TerminalState.COMPLETED)
+        if saw_done:
+            terminal.transition(TerminalState.COMPLETED)
+        elif first_chunk_sent:
+            # 断流且内容已流出：不重试不拼接，error 帧 + FAILED
+            if terminal.transition(TerminalState.FAILED, ErrorCode.UPSTREAM_TRUNCATED.value):
+                yield ErrorEvent(
+                    code=ErrorCode.UPSTREAM_TRUNCATED.value,
+                    message="Upstream stream ended without a terminal event.",
+                    layer=Layer.TRANSPORT.value,
+                )
+        else:
+            # 断流且未流出：上抛交 engine 重试/fallback（UPSTREAM_TRUNCATED ∈ RETRYABLE）
+            raise DomainError(
+                ErrorCode.UPSTREAM_TRUNCATED,
+                "Upstream stream ended without a terminal event.",
+                layer=Layer.TRANSPORT,
+            )
     except (asyncio.CancelledError, GeneratorExit):
         # 调用方断开：记 CANCELLED 并主动关闭上游流（停止生成与计费），然后继续传播取消
         terminal.transition(TerminalState.CANCELLED, "caller disconnected")

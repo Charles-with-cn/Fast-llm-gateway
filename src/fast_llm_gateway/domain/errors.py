@@ -53,6 +53,7 @@ class ErrorCode(StrEnum):
     DNS_ERROR = "dns_error"          # DNS 解析失败
     CONNECT_ERROR = "connect_error"  # 连接建立失败/连接中断
     TIMEOUT = "timeout"              # 连接或读取超时
+    UPSTREAM_TRUNCATED = "upstream_truncated"  # 流式响应无终结事件提前耗尽（断流）
     # ---- L2 Provider：供应商未接受/未执行请求 ----
     AUTH_FAILED = "auth_failed"      # 401/403 认证失败
     RATE_LIMITED = "rate_limited"    # 429 限流（尊重 Retry-After）
@@ -91,6 +92,7 @@ ERROR_HTTP_MAP: dict[ErrorCode, tuple[int, str]] = {
     ErrorCode.DNS_ERROR: (502, "provider_error"),
     ErrorCode.CONNECT_ERROR: (502, "provider_error"),
     ErrorCode.TIMEOUT: (504, "provider_error"),
+    ErrorCode.UPSTREAM_TRUNCATED: (502, "provider_error"),
     ErrorCode.MISSING_CHOICES: (502, "provider_error"),
     ErrorCode.MALFORMED_CHUNK: (502, "provider_error"),
     ErrorCode.UNKNOWN_EVENT: (502, "provider_error"),
@@ -106,6 +108,7 @@ RETRYABLE: set[ErrorCode] = {
     ErrorCode.DNS_ERROR,
     ErrorCode.CONNECT_ERROR,
     ErrorCode.TIMEOUT,
+    ErrorCode.UPSTREAM_TRUNCATED,
     ErrorCode.RATE_LIMITED,
     ErrorCode.PROVIDER_5XX,
 }

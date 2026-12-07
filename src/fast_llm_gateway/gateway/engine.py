@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import date
 from typing import AsyncIterator, Protocol
 
@@ -56,28 +57,36 @@ REPAIR_TEMPLATE = (
 )
 
 
+@dataclass
+class ValidationResult:
+    """结构化校验结果：error 非 None 为违规摘要；extracted 为剥围栏后的规范 JSON 文本。"""
+
+    error: str | None = None
+    extracted: str | None = None
+
+
 class StructuredValidator(Protocol):
-    """结构化输出本地校验协议（validation/semantic 模块落地后替换为完整实现）。
+    """结构化输出本地校验协议（validation/semantic 模块落地后替换为完整实现）。"""
 
-    返回 None 表示通过，否则返回校验错误摘要（注入修复模板）。
-    """
-
-    def validate(self, content: str, response_format: ResponseFormat | None) -> str | None:
-        """本地校验结构化输出，返回错误摘要或 None。"""
+    def validate(self, content: str, response_format: ResponseFormat | None) -> ValidationResult:
+        """本地校验结构化输出：error 非 None 为违规摘要（注入修复模板），extracted 为规范 JSON 文本。"""
         ...
 
 
 class JsonSchemaValidator:
     """jsonschema 库本地校验：第二层保证，供应商的 Schema 保证不等于应用层安全。"""
 
-    def validate(self, content: str, response_format: ResponseFormat | None) -> str | None:
-        """按声明的 JSON Schema 校验输出，返回错误摘要或 None。"""
-        if response_format is None or response_format.type != "json_schema" or not response_format.json_schema:
-            return None
+    def validate(self, content: str, response_format: ResponseFormat | None) -> ValidationResult:
+        """按声明的 JSON Schema 校验输出：先剥围栏再解析，json_object 做 parse-only，json_schema 全量校验。"""
+        if response_format is None or response_format.type not in ("json_schema", "json_object"):
+            return ValidationResult()
+        extracted = _extract_json(content)
         try:
-            data = json.loads(_extract_json(content))
+            data = json.loads(extracted)
         except json.JSONDecodeError as exc:
-            return f"invalid JSON: {exc}"
+            return ValidationResult(error=f"invalid JSON: {exc}")
+        if response_format.type == "json_object" or not response_format.json_schema:
+            return ValidationResult(extracted=extracted)      # parse-only 通过
         import jsonschema  # 延迟 import：未启用结构化输出的部署不强制该依赖
 
         # json_schema 结构为 {name, schema, strict}，取内层 schema 作为校验依据
@@ -85,8 +94,8 @@ class JsonSchemaValidator:
         try:
             jsonschema.validate(data, schema)
         except jsonschema.ValidationError as exc:
-            return exc.message
-        return None
+            return ValidationResult(error=exc.message)
+        return ValidationResult(extracted=extracted)
 
 
 def _extract_json(content: str) -> str:
@@ -146,10 +155,22 @@ class GatewayEngine:
         tenant_key: str = "default",
         tenant_rpm: int | None = None,
     ) -> AssistantResult:
-        """Chat 形态非流式调用：非流式 = 事件流的聚合形态；结构化输出先校验再交付。"""
+        """Chat 形态非流式调用：非流式 = 事件流的聚合形态；结构化输出先规范化再校验修复。"""
         result = await collect(self.chat_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
-        if req.response_format and self._needs_repair(req, result):
-            result = await self._repair_loop(req, result)
+        if req.response_format:
+            result = self._normalize_structured(req, result)
+            if self._needs_repair(req, result):
+                result = await self._repair_loop(req, result)
+        return result
+
+    def _normalize_structured(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
+        """结构化交付规范化：校验通过且剥过围栏时，以规范 JSON 文本替换正文。"""
+        content = result.message.content
+        if not isinstance(content, str):
+            return result
+        vr = self._validator.validate(content, req.response_format)
+        if vr.error is None and vr.extracted is not None and vr.extracted != content:
+            result.message.content = vr.extracted
         return result
 
     def chat_stream(
@@ -199,7 +220,7 @@ class GatewayEngine:
         """判断结果是否需要修复：结构化请求且本地 Schema 校验未通过。"""
         if not isinstance(result.message.content, str):
             return False
-        return self._validator.validate(result.message.content, req.response_format) is not None
+        return self._validator.validate(result.message.content, req.response_format).error is not None
 
     async def _repair_loop(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
         """非流式修复：有限次数、共享请求预算、修复后重新校验；耗尽或未启用时返回明确错误，绝不退回未经校验的内容。"""
@@ -217,7 +238,7 @@ class GatewayEngine:
         """构造修复请求：新 call_id（{原id}-repair-{N}）关联原调用，修复消息 = 原消息 + 错误输出 + 模板化修复指令。"""
         fmt = req.response_format
         bad_content = bad.message.content if isinstance(bad.message.content, str) else ""
-        error = self._validator.validate(bad_content, fmt) or "unknown validation error"
+        error = self._validator.validate(bad_content, fmt).error or "unknown validation error"
         return req.model_copy(update={
             "request_id": f"{req.request_id}-repair-{attempt}",
             "messages": [
@@ -253,7 +274,7 @@ class GatewayEngine:
                 return None  # 修复调用本身失败：不再嵌套重试，直接判修复失败
             content = result.message.content
             if isinstance(content, str):
-                if self._validator.validate(content, req.response_format) is None:
+                if self._validator.validate(content, req.response_format).error is None:
                     return content
                 bad_text = content  # 仍未通过：以最新输出继续下一轮修复
         return None
@@ -435,8 +456,14 @@ class GatewayEngine:
                                 assert isinstance(req, ChatRequest)
                                 repair_cfg = self._cfg.aliases[req.requested_model].repair
                                 full_text = "".join(text_parts)
-                                if self._validator.validate(full_text, req.response_format) is None:
+                                vr = self._validator.validate(full_text, req.response_format)
+                                if vr.error is None:
                                     validation_state = "passed"
+                                    if vr.extracted is not None and vr.extracted != full_text:
+                                        # 交付规范化：剥围栏后以规范 JSON 重发（复用修复路径 Notice+重发模式）
+                                        yield Notice(reason="output_normalized", attempt=0)
+                                        text_parts = [vr.extracted]
+                                        yield ContentDelta(text=vr.extracted)
                                 elif repair_cfg.enabled:
                                     yield Notice(reason="schema_repair", attempt=1)   # 先发通知，客户端丢弃此前累积内容
                                     repaired = await self._repair_text(req, full_text, repair_cfg)
