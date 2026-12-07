@@ -162,12 +162,12 @@ def from_domain(result: AssistantResult, response_id: str = "resp-gw") -> dict:
     )
 
 
-async def to_sse(
+async def _encode_events(
     stream: AsyncIterator[StreamEvent],
     *,
     response_id: str = "resp-gw",
 ) -> AsyncIterator[str]:
-    """领域事件流 → Responses 事件 SSE 状态机。
+    """领域事件流 → Responses 事件 SSE 状态机（内部实现）。
 
     帧序列：created → output_item.added → content_part.added → 增量帧
     → output_text.done → content_part.done → output_item.done → completed。
@@ -267,3 +267,17 @@ async def to_sse(
                 ),
             })
             return
+
+
+async def to_sse(
+    stream: AsyncIterator[StreamEvent],
+    *,
+    response_id: str = "resp-gw",
+) -> AsyncIterator[str]:
+    """事件流 → SSE 帧入口；兜底捕获首事件前逃出的事件流终态 DomainError（如重试耗尽），转 response.failed 帧后终止。"""
+    try:
+        async for frame in _encode_events(stream, response_id=response_id):
+            yield frame
+    except DomainError as err:
+        # 与 ErrorEvent 分支同格式：failed 帧（error 只带稳定码与消息）
+        yield f"data: {json.dumps({'type': 'response.failed', 'response': _response_object(response_id, int(time.time()), '', 'failed', error={'code': err.code.value, 'message': err.message})}, ensure_ascii=False)}\n\n"

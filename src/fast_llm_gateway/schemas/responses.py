@@ -21,7 +21,7 @@ KNOWN_UNSUPPORTED_RESPONSES_PARAMS = {
 class ResponsesApiRequest(StrictModel):
     """Responses 请求。model 为逻辑别名。"""
 
-    model: str = Field(description="逻辑模型别名（非上游模型名，实际端点由网关路由决定）")
+    model: str = Field(min_length=1, description="逻辑模型别名（非上游模型名，实际端点由网关路由决定）")
     input: str | list[ChatMessage] = Field(description="输入：纯文本或消息列表")
     instructions: str | None = Field(None, description="系统级指令（最高优先级行为约束）")
     stream: bool = Field(False, description="是否流式输出（SSE）")

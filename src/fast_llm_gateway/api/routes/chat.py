@@ -4,8 +4,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from ..deps import Gateway, get_gateway, get_prompt_registry
+from ..deps import Gateway, get_config, get_gateway, get_prompt_registry
 from ..normalizers import chat_completions as norm
+from ...domain.errors import DomainError, ErrorCode, Layer
 from ...schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 
 router = APIRouter(prefix="/v1", tags=["openai"])
@@ -17,6 +18,7 @@ async def chat_completions(
     request: Request,
     gateway: Gateway = Depends(get_gateway),
     registry=Depends(get_prompt_registry),  # type: ignore[no-untyped-def]
+    cfg=Depends(get_config),  # type: ignore[no-untyped-def]
 ) -> ChatCompletionResponse | StreamingResponse:
     """Chat Completions 端点：幂等去重 → Prompt 模式展开 → 三级漏斗 → 规范化 → 网关调度。"""
     request_id: str = request.state.request_id
@@ -45,6 +47,13 @@ async def chat_completions(
             return await idem_record.waiter          # single-flight：等待在途同键请求
 
     try:
+        # 别名预检：未知别名在响应创建前以正常异常拒绝，避免流式路径 200 已发后 ASGI 裸崩（与 Router 同错误码/消息）
+        if body.model not in cfg.aliases:
+            raise DomainError(
+                ErrorCode.UNKNOWN_MODEL_ALIAS,
+                f"Unknown model alias '{body.model}'. See GET /v1/models.",
+                layer=Layer.REQUEST,
+            )
         # prompt_info 先取（expand 后 body 被替换，原对象的 prompt 引用不可复用）
         prompt_info = None
         if body.prompt:

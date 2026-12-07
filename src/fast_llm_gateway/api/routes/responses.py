@@ -4,8 +4,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from ..deps import Gateway, get_gateway
+from ..deps import Gateway, get_config, get_gateway
 from ..normalizers import responses as norm
+from ...domain.errors import DomainError, ErrorCode, Layer
 from ...schemas.responses import ResponsesApiRequest, ResponsesApiResponse
 
 router = APIRouter(prefix="/v1", tags=["openai"])
@@ -16,6 +17,7 @@ async def responses(
     body: ResponsesApiRequest,
     request: Request,
     gateway: Gateway = Depends(get_gateway),
+    cfg=Depends(get_config),  # type: ignore[no-untyped-def]
 ) -> ResponsesApiResponse | StreamingResponse:
     """Responses 端点：幂等去重 → 规范化 → 网关调度（镜像 chat 路由）。"""
     request_id: str = request.state.request_id
@@ -44,6 +46,13 @@ async def responses(
             return await idem_record.waiter          # single-flight：等待在途同键请求
 
     try:
+        # 别名预检：未知别名在响应创建前以正常异常拒绝，避免流式路径 200 已发后 ASGI 裸崩（与 Router 同错误码/消息）
+        if body.model not in cfg.aliases:
+            raise DomainError(
+                ErrorCode.UNKNOWN_MODEL_ALIAS,
+                f"Unknown model alias '{body.model}'. See GET /v1/models.",
+                layer=Layer.REQUEST,
+            )
         domain_req = norm.to_domain(body, request_id)
         if body.stream:
             return StreamingResponse(

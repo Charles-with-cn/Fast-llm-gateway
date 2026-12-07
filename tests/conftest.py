@@ -100,6 +100,18 @@ def chat_req():
     )
 
 
+@pytest.fixture(autouse=True)
+def _route_config_override(test_cfg):
+    """路由别名预检统一注入测试配置：与 make_engine 引擎别名同源，避免 API 测试读真实 config.yaml。"""
+    from fast_llm_gateway.api.deps import get_config
+    from fast_llm_gateway.main import app
+
+    cfg, _ = test_cfg
+    app.dependency_overrides[get_config] = lambda: cfg
+    yield
+    app.dependency_overrides.pop(get_config, None)
+
+
 @pytest.fixture
 async def session_factory():
     """SQLite 内存异步会话工厂：离线验证 PG 仓库/鉴权/密钥发放行为（表结构按 models.py 全量建）。"""

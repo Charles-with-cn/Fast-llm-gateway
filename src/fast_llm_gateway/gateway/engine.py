@@ -334,7 +334,25 @@ class GatewayEngine:
         """核心编排：fallback 链 × 重试循环，首个内容事件成功输出前的失败均可 fallback；全程 Trace/指标采集。"""
         timer = CallTimer()
         timer.mark("route_start")
-        decision, alias = self._router.resolve(req)
+        try:
+            decision, alias = self._router.resolve(req)
+        except DomainError as err:
+            # 路由失败最小 Trace：失败也留痕（此前 traces 表无任何记录）；审计异常经 _safe_audit 隔离，原错误照常抛出
+            logger.warning("route resolve failed", exc_info=True)
+            await self._safe_audit(
+                self._audit.record(
+                    TraceRecord(
+                        call_id=req.request_id,
+                        run_id=run_id,
+                        step_id=step_id,
+                        requested_model=req.requested_model,
+                        terminal_state="failed",
+                        error_code=err.code.value,
+                        error_http_status=ERROR_HTTP_MAP[err.code][0],
+                    )
+                )
+            )
+            raise
         timer.mark("route_end")
         await self._router.record(decision)
 

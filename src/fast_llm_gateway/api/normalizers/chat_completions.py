@@ -158,8 +158,8 @@ def _usage_to_info(usage) -> UsageInfo:  # type: ignore[no-untyped-def]
     )
 
 
-async def to_sse(stream: AsyncIterator[StreamEvent]) -> AsyncIterator[str]:
-    """领域事件流 → OpenAI chunk SSE 字节流；ErrorEvent 翻译为 error 事件后终止。"""
+async def _encode_events(stream: AsyncIterator[StreamEvent]) -> AsyncIterator[str]:
+    """领域事件流 → OpenAI chunk SSE 字节流（内部实现）；ErrorEvent 翻译为 error 事件后终止。"""
     chunk_id = f"chatcmpl-gw"
     created = int(time.time())
     resolved_model = ""
@@ -211,6 +211,18 @@ async def to_sse(stream: AsyncIterator[StreamEvent]) -> AsyncIterator[str]:
             payload = json.dumps({"error": {"code": event.code, "message": event.message, "layer": event.layer}})
             yield f"event: error\ndata: {payload}\n\n"
             yield "data: [DONE]\n\n"
+
+
+async def to_sse(stream: AsyncIterator[StreamEvent]) -> AsyncIterator[str]:
+    """事件流 → SSE 帧入口；兜底捕获首 chunk 前逃出的事件流终态 DomainError（如重试耗尽），转 error 帧后以 [DONE] 终止。"""
+    try:
+        async for frame in _encode_events(stream):
+            yield frame
+    except DomainError as err:
+        # 与 ErrorEvent 分支同格式：OpenAI 兼容 error 帧 + [DONE]
+        payload = json.dumps({"error": {"code": err.code.value, "message": err.message, "layer": err.layer.value}})
+        yield f"event: error\ndata: {payload}\n\n"
+        yield "data: [DONE]\n\n"
 
 
 def _message_to_domain(msg: ChatMessage) -> Message:

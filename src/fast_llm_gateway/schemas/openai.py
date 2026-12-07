@@ -114,7 +114,7 @@ class PromptRef(StrictModel):
 class ChatCompletionRequest(StrictModel):
     """Chat Completions 请求。model 为逻辑别名，实际端点由 Router 决定。"""
 
-    model: str = Field(description="逻辑模型别名（非上游模型名，实际端点由网关路由决定）")
+    model: str = Field(min_length=1, description="逻辑模型别名（非上游模型名，实际端点由网关路由决定）")
     messages: list[ChatMessage] | None = Field(None, description="对话消息列表：Messages API 模式必填；Prompt 模式必须为空")
     prompt: PromptRef | None = Field(None, description="Prompt API 模式：模板引用（与 messages 二选一）")
     stream: bool = Field(False, description="是否流式输出（SSE）")
