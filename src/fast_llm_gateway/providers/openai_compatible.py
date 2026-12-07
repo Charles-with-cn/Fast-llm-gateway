@@ -18,6 +18,7 @@ from ..domain.events import (
     ContentDelta,
     Done,
     MessageStart,
+    ReasoningDelta,
     StreamEvent,
     ToolCallDelta,
     UsageEvent,
@@ -206,6 +207,9 @@ class OpenAICompatibleAdapter:
             )
         choice = choices[0]
         msg = choice.get("message") or {}
+        # 推理模型非流式响应同样携带思维链：解析为 ReasoningDelta（collect 聚合忽略，不外发）
+        if msg.get("reasoning_content"):
+            yield ReasoningDelta(text=msg["reasoning_content"])
         content = msg.get("content")
         if content:
             yield ContentDelta(text=content)
@@ -266,11 +270,17 @@ class OpenAICompatibleAdapter:
         return payload
 
     async def _chunk_to_events(self, chunk: dict) -> AsyncIterator[StreamEvent]:
-        """供应商 chunk → 标准事件流（usage / 内容增量 / 工具增量 / 结束）。"""
+        """供应商 chunk → 标准事件流（usage / 思维链增量 / 内容增量 / 工具增量 / 结束）。
+
+        顺序语义：同一 chunk 内思维链（reasoning_content）先于回答（content）产出，
+        与推理模型"先想后答"的自然序一致；遇到即解析，无能力门控。
+        """
         if chunk.get("usage"):
             yield UsageEvent(usage=_parse_usage(chunk["usage"]))
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            if delta.get("reasoning_content"):
+                yield ReasoningDelta(text=delta["reasoning_content"])
             if delta.get("content"):
                 yield ContentDelta(text=delta["content"])
             for tc in delta.get("tool_calls") or []:

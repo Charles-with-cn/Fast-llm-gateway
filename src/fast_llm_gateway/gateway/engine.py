@@ -351,7 +351,7 @@ class GatewayEngine:
             budget = RequestBudget(alias.budget)
             chain = FallbackChain(decision)
             last_err: DomainError | None = None
-            accumulated: list[str] = []  # 已流出内容累积：中途失败时落审计，保证用户所见与 Trace 一致
+            accumulated: list[str] = []  # 已流出内容累积：中途失败时落审计，保证用户所见与 Trace 一致（仅 ContentDelta；思维链 ReasoningDelta 不入审计内容）
             attempt_seq = 0              # 尝试序号：fallback 链全局累计
 
             while (endpoint_id := chain.next()) is not None:

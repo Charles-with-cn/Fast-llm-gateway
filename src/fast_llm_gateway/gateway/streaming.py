@@ -11,6 +11,7 @@ from ..domain.events import (
     ContentDelta,
     Done,
     ErrorEvent,
+    ReasoningDelta,
     StreamEvent,
     TerminalState,
     ToolCallDelta,
@@ -55,8 +56,8 @@ async def gate_stream(
     ttft_recorded = False
     try:
         async for event in stream:
-            # 首个内容事件到达：打点 TTFT，超预算则在输出前抛超时
-            if not ttft_recorded and isinstance(event, (ContentDelta, ToolCallDelta)):
+            # 首个内容/思维链事件到达：打点 TTFT（思考=存活信号），超预算则在输出前抛超时
+            if not ttft_recorded and isinstance(event, (ContentDelta, ToolCallDelta, ReasoningDelta)):
                 ttft_ms = (time.monotonic() - started) * 1000
                 if ttft_ms > ttft_timeout * 1000 and not first_chunk_sent:
                     raise DomainError(
@@ -67,7 +68,8 @@ async def gate_stream(
                 ttft_recorded = True
                 if on_ttft:
                     on_ttft(ttft_ms)
-            if isinstance(event, (ContentDelta, ToolCallDelta, UsageEvent, Done)):
+            # 思维链流出同样锁端点：禁止换模型拼接两家的思维链与回答
+            if isinstance(event, (ContentDelta, ToolCallDelta, ReasoningDelta, UsageEvent, Done)):
                 first_chunk_sent = True
             yield event
         terminal.transition(TerminalState.COMPLETED)

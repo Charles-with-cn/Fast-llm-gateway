@@ -30,6 +30,13 @@ class ContentDelta(StreamEvent):
     text: str
 
 
+class ReasoningDelta(StreamEvent):
+    """模型思维链增量：与 ContentDelta（回答）平级分离，全程不与回答流混合。"""
+
+    type: Literal["reasoning_delta"] = "reasoning_delta"
+    text: str
+
+
 class ToolCallDelta(StreamEvent):
     """工具调用增量，arguments 分片到达。"""
 

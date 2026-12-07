@@ -8,7 +8,16 @@ from __future__ import annotations
 from typing import AsyncIterator, Protocol
 
 from ..domain.capabilities import Capabilities
-from ..domain.events import ContentDelta, Done, ErrorEvent, MessageStart, StreamEvent, ToolCallDelta, UsageEvent
+from ..domain.events import (
+    ContentDelta,
+    Done,
+    ErrorEvent,
+    MessageStart,
+    ReasoningDelta,
+    StreamEvent,
+    ToolCallDelta,
+    UsageEvent,
+)
 from ..domain.messages import AssistantResult, ChatRequest, Message, ResponsesRequest, Role, Usage
 
 
@@ -47,6 +56,8 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> AssistantResult:
             resolved_model = event.resolved_model
         elif isinstance(event, ContentDelta):
             text_parts.append(event.text)
+        elif isinstance(event, ReasoningDelta):
+            pass  # 思维链不入聚合结果：非流式不外发思考，回答与思维链全程分离
         elif isinstance(event, ToolCallDelta):
             slot = tool_calls.setdefault(event.index, {"id": None, "name": None, "args": []})
             if event.id:

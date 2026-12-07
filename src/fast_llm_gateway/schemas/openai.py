@@ -167,6 +167,7 @@ class ChoiceMessage(StrictModel):
 
     role: Literal["assistant"] = "assistant"
     content: str | None = None
+    reasoning_content: str | None = Field(default=None, description="推理模型思维链增量（OpenAI 兼容扩展，标准 SDK 无感忽略）")
     tool_calls: list[ToolCall] | None = None
 
 

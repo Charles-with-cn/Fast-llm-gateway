@@ -26,7 +26,6 @@ class CapabilitiesCfg(BaseModel):
     parallel_tools: bool | None = None
     vision: bool | None = None
     system_message: SystemMessageSupport | None = None
-    reasoning: bool | None = None
     context_window: int | None = None
 
 

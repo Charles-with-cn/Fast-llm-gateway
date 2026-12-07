@@ -29,7 +29,6 @@
 #   parallel_tools: true/false  并行工具调用
 #   vision:         true/false  图片输入
 #   system_message: supported / mapped_to_user / unsupported（默认 supported）
-#   reasoning:      true/false  思考模式
 #   context_window: 上下文窗口 token 数（token 估算守门输入）
 #
 # 【aliases】逻辑模型别名（客户端 model 字段填别名）
@@ -98,7 +97,7 @@ providers:
           json_schema: none
           context_window: 1048576
 aliases:
-  agent-default:
+  agent-default-kimi:
     primary: kimi/k3.1-pro
     fallbacks: [kimi/k3-256k]
     retry: { max_attempts: 3, backoff: exponential, base_delay: 0.5, retry_on: [L1, L2] }

@@ -13,6 +13,7 @@ from ...domain.events import (
     ErrorEvent,
     MessageStart,
     Notice,
+    ReasoningDelta,
     StreamEvent,
     ToolCallDelta,
     UsageEvent,
@@ -169,6 +170,13 @@ async def _encode_events(stream: AsyncIterator[StreamEvent]) -> AsyncIterator[st
             chunk = ChatCompletionChunk(
                 id=chunk_id, created=created, model=resolved_model,
                 choices=[DeltaChoice(delta=ChoiceMessage(content=None))],
+            )
+            yield f"data: {chunk.model_dump_json()}\n\n"
+        elif isinstance(event, ReasoningDelta):
+            # 思维链增量：delta.reasoning_content 出站（OpenAI 兼容扩展，content 为 null，标准 SDK 无感忽略）
+            chunk = ChatCompletionChunk(
+                id=chunk_id, created=created, model=resolved_model,
+                choices=[DeltaChoice(delta=ChoiceMessage(reasoning_content=event.text))],
             )
             yield f"data: {chunk.model_dump_json()}\n\n"
         elif isinstance(event, ContentDelta):

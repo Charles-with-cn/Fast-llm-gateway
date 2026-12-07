@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：32 个测试文件，180 个测试方法，全部通过。
+当前规模：33 个测试文件，185 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -188,3 +188,8 @@
 | 179 | tests/unit/test_model_guard.py | test_trace_error_detail_with_code | Trace detail 与错误码同存 | 失败端点 TraceRecord.error_code + error_detail（含上游 body）同时写入 |
 | 180 | tests/unit/test_model_guard.py | test_attempt_failure_warning_logs_detail | 每跳失败 warning 带 detail | caplog 捕获 attempt failed 记录，含 code/provider/上游根因 |
 | 181 | tests/unit/test_model_guard.py | test_exhausted_error_carries_last_detail | 耗尽错误携带原始 detail | ALL_PROVIDERS_EXHAUSTED 的 detail.last_error.detail == 最后一跳 err.detail |
+| 182 | tests/unit/test_reasoning_stream.py | test_adapter_parses_reasoning_chunk | 思维链 chunk 解析 | reasoning_content → ReasoningDelta 先于 ContentDelta 产出（先想后答序） |
+| 183 | tests/unit/test_reasoning_stream.py | test_to_sse_encodes_reasoning_delta | 思维链出站编码 | delta.reasoning_content 携带文本且 content 为 null |
+| 184 | tests/unit/test_reasoning_stream.py | test_gate_stream_reasoning_counts_as_alive | 思维链=存活信号 | 首个 ReasoningDelta 打点 TTFT 并锁端点，后续失败转 ErrorEvent+FAILED |
+| 185 | tests/unit/test_reasoning_stream.py | test_collect_ignores_reasoning | 聚合忽略思维链 | collect 结果 content 只含回答文本 |
+| 186 | tests/unit/test_reasoning_stream.py | test_reasoning_config_field_removed | reasoning 死字段清理 | YAML 残留 extra=ignore 静默丢弃；Capabilities 无 reasoning 属性 |

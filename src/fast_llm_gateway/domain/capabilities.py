@@ -48,5 +48,4 @@ class Capabilities(BaseModel):
     parallel_tools: bool = False
     vision: bool = False
     system_message: SystemMessageSupport = SystemMessageSupport.SUPPORTED
-    reasoning: bool = False
     context_window: int | None = None
