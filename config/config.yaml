@@ -59,9 +59,9 @@
 #   global_concurrency:                    全局并发槽（默认 200）
 #   provider: {<供应商名>: {concurrency}}  每供应商并发（默认 50）：防止向单一供应商堆积连接
 #   tenant: {rpm, concurrency}             每租户默认速率+并发（默认 60/10）。
-#                                          api_keys.rate_limit（DB）按 Key 覆盖此 rpm——
-#                                          未设覆盖的 Key 用此默认值；桶在租户首次到达时定型，
-#                                          改 DB 覆盖需重启生效
+#                                          api_keys.rate_limit（DB）按 Key 覆盖此 rpm，
+#                                          新建或修改均即时生效：鉴权每请求查库，
+#                                          变更在下个请求到达时懒式更新桶速率
 #   model: {<别名>: {tpm}}                 每别名 TPM 窗口（未配置的别名不启用 TPM）
 #   三个维度正交，缺一不可：
 #   concurrency（并发槽）：同一时刻最多多少个请求在执行。占用整个调用期（含流式全程），

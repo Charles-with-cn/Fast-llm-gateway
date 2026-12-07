@@ -1,11 +1,11 @@
-"""TPM 守门与对账测试：模型独立滑动窗口限流、usage 对账回填、引擎估算/对账接线。"""
+"""TPM 守门与对账测试：模型独立滑动窗口限流、usage 对账回填、引擎估算/对账接线、租户 RPM 懒式热更新。"""
 from __future__ import annotations
 
 import pytest
 
 from fast_llm_gateway.core.config import LimitsCfg, ModelLimitCfg
 from fast_llm_gateway.domain.errors import DomainError, ErrorCode
-from fast_llm_gateway.middleware.rate_limit import AdmissionControl
+from fast_llm_gateway.middleware.rate_limit import AdmissionControl, TokenBucket
 
 from fakes.adapter import ok_events
 
@@ -89,3 +89,48 @@ async def test_engine_wires_estimate_and_reconcile(make_engine, make_entry, chat
     assert acquire_kwargs["estimated_tokens"] > 0
     assert acquire_kwargs["call_id"] == chat_req.request_id
     assert reconciles == [("agent-fast", chat_req.request_id, 15)]  # ok_events 总用量 15
+
+
+def test_tenant_rpm_lazy_hot_update():
+    """验证 RPM 懒式热更新：覆盖值变更时原地更新速率/容量，令牌钳制不清零；改回同理生效。"""
+    bucket = TokenBucket(60)
+    assert bucket.rate_per_minute == 60
+    bucket.try_acquire()  # 消耗 1 令牌，验证更新后不清零
+    bucket.update_rate(1000)
+    assert bucket.rate_per_minute == 1000
+    assert bucket._capacity == 1000.0
+    assert 58.0 < bucket._tokens <= 59.0  # 令牌保留（钳制上限内），未清零
+    bucket.update_rate(60)
+    assert bucket.rate_per_minute == 60
+    assert bucket._tokens <= 60.0  # 钳制到新容量
+
+    # acquire 路径联动：DB 覆盖变更在下个请求生效
+    admission = AdmissionControl(LimitsCfg())
+    admission.acquire("tenant-1", "agent-x", tenant_rpm=None)      # 默认 60 建桶
+    admission.acquire("tenant-1", "agent-x", tenant_rpm=1000)      # 覆盖变更 → 懒式更新
+    bucket_after, _ = admission._tenants["tenant-1"]
+    assert bucket_after.rate_per_minute == 1000
+    admission.acquire("tenant-1", "agent-x", tenant_rpm=None)      # 覆盖撤销 → 回到默认
+    assert bucket_after.rate_per_minute == 60
+
+
+def test_tenant_rpm_unchanged_no_update(monkeypatch):
+    """验证 RPM 未变更：连续 acquire 不触发 update（桶对象同一、令牌按原速率消耗补充、无重建）。"""
+    update_calls: list[int] = []
+    original_update = TokenBucket.update_rate
+
+    def spy_update(self, new_rpm):  # type: ignore[no-untyped-def]
+        """update_rate 探针：记录调用后委托原实现。"""
+        update_calls.append(new_rpm)
+        return original_update(self, new_rpm)
+
+    monkeypatch.setattr(TokenBucket, "update_rate", spy_update)
+    admission = AdmissionControl(LimitsCfg())
+    admission.acquire("tenant-1", "agent-x")
+    bucket_before, _ = admission._tenants["tenant-1"]
+    admission.acquire("tenant-1", "agent-x")
+    admission.acquire("tenant-1", "agent-x")
+    bucket_after, _ = admission._tenants["tenant-1"]
+    assert bucket_before is bucket_after  # 桶对象同一，无重建
+    assert update_calls == []             # RPM 未变更：零次 update
+    assert bucket_after._tokens < 60.0    # 令牌按原速率正常消耗

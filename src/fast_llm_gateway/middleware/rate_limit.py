@@ -52,6 +52,17 @@ class TokenBucket:
         self._tokens -= 1
         return True
 
+    @property
+    def rate_per_minute(self) -> int:
+        """当前速率（RPM）：懒式热更新的比对依据。"""
+        return int(self._capacity)  # 容量=速率
+
+    def update_rate(self, new_rpm: int) -> None:
+        """原地更新速率：补充速率与容量同步调整，令牌数钳制到新容量（不清零、不换桶）。"""
+        self._rate_per_second = new_rpm / 60
+        self._capacity = float(new_rpm)
+        self._tokens = min(self._tokens, self._capacity)
+
 
 @dataclass
 class AdmissionSlot:
@@ -91,7 +102,7 @@ class AdmissionControl:
         """四层依次获取许可；任一层失败回滚已持有层并抛 CONCURRENCY_LIMIT（stage=queue）。
 
         tenant_rpm：每 Key 的 RPM 覆盖（api_keys.rate_limit），None 用租户默认配置；
-        桶在租户首次到达时按生效 RPM 创建。
+        覆盖值变更时桶速率懒式热更新，下个请求即生效无需重启。
         """
         callbacks: list = []
 
@@ -105,6 +116,11 @@ class AdmissionControl:
             tenant_key,
             (TokenBucket(tenant_rpm or self._cfg.tenant.rpm), _Counter(self._cfg.tenant.concurrency)),
         )
+        # RPM 懒式热更新：DB 覆盖值（api_keys.rate_limit）变更时原地更新桶速率，
+        # 下个请求即生效无需重启；新鲜度由鉴权每请求查库保证（限流器不碰 DB）
+        effective_rpm = tenant_rpm or self._cfg.tenant.rpm
+        if bucket.rate_per_minute != effective_rpm:
+            bucket.update_rate(effective_rpm)
         if not bucket.try_acquire():
             self._rollback(callbacks)
             raise self._limit_error("tenant_rpm")

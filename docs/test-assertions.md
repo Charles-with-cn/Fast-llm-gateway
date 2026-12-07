@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：35 个测试文件，210 个测试方法，全部通过。
+当前规模：35 个测试文件，212 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -218,3 +218,5 @@
 | 209 | tests/unit/test_tpm_admission.py | test_tpm_window_slides | TPM 窗口滑动 | 推进 61s 后旧记录滑出，可再 acquire |
 | 210 | tests/unit/test_tpm_admission.py | test_reconcile_tpm_replaces_estimate | TPM 对账回填 | reconcile 后该笔估算变实际值；未知 call_id/别名静默跳过 |
 | 211 | tests/unit/test_tpm_admission.py | test_engine_wires_estimate_and_reconcile | 引擎 TPM 接线 | acquire 带非零 estimated_tokens+call_id；UsageEvent 触发 reconcile 传 total_tokens |
+| 212 | tests/unit/test_tpm_admission.py | test_tenant_rpm_lazy_hot_update | RPM 懒式热更新 | 覆盖变更原地更新速率/容量，令牌钳制不清零；改回默认同理生效 |
+| 213 | tests/unit/test_tpm_admission.py | test_tenant_rpm_unchanged_no_update | RPM 未变零更新 | 连续 acquire 不触发 update：桶对象同一、令牌正常消耗、无重建 |
