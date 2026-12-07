@@ -52,14 +52,15 @@
 #   mask_patterns:  脱敏正则列表（masked 档生效，默认覆盖 sk-* 与 AKIA*）
 #   retention_days: 90（审计数据保留期）
 #
-# 【limits】四层许可（可选；并发比 QPS 更重要——长请求下只限 QPS 会堆积连接）
-#   global_concurrency: 200（全局并发槽）
-#   provider: {kimi: {concurrency: 50}}         每供应商并发
-#   tenant:   {rpm: 60, concurrency: 10}        每租户默认（api_keys.rate_limit 可覆盖 rpm）
-#   model:    {agent-default: {tpm: 100000}}    每别名 TPM（token 估算守门口径）
+# 【limits】四层许可（获取失败立即 429，不排队）
+#   三个维度正交，缺一不可：
+#   concurrency（并发槽）：同一时刻最多多少个请求在执行。占用整个调用期（含流式全程），
+#                         结束释放。LLM 请求是长连接，只限速率会让在飞请求堆积打爆上游。
+#   rpm（每分钟请求数）：请求进入的速率（令牌桶，匀速补充）。管"来得多快"。
+#   tpm（每分钟 token 数）：模型消耗的 token 总量（60s 滑动窗口，按别名独立记账）。
+#                         管"吃得多狠"——短问答与长文档按个数同扣 RPM，但成本差百倍。
 #
 # 【其他顶层项】
-#   rate_limit_rpm:  60（基础限流）
 #   validation_path: config/validation（L4 业务规则集根目录）
 # ============================================================================
 providers:
@@ -111,4 +112,9 @@ health:
   cooldown_seconds: 30
   half_open_probes: 1
 
-rate_limit_rpm: 60
+limits:
+  global_concurrency: 200
+  provider: {kimi: {concurrency: 50}}
+  tenant: {rpm: 60, concurrency: 10}
+  model:
+    agent-default-kimi: {tpm: 100000}

@@ -193,7 +193,6 @@ class GatewayConfig(BaseModel):
     health: HealthCfg = HealthCfg()
     audit: AuditCfg = AuditCfg()
     limits: LimitsCfg = LimitsCfg()
-    rate_limit_rpm: int = 60
     validation_path: str = "config/validation"  # 业务规则集根目录（L4 规则引擎）
 
     @model_validator(mode="after")

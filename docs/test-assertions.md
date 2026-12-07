@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：34 个测试文件，205 个测试方法，全部通过。
+当前规模：35 个测试文件，210 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -213,3 +213,8 @@
 | 204 | tests/unit/test_stream_escapes.py | test_truncated_after_content_emits_error_event | 断流已流出口径 | 无 Done 耗尽 → ErrorEvent(upstream_truncated) + 终态 failed |
 | 205 | tests/unit/test_stream_escapes.py | test_truncated_before_content_raises_retryable | 断流未流出口径 | UPSTREAM_TRUNCATED 上抛且 retryable=True，不占终态 |
 | 206 | tests/unit/test_stream_escapes.py | test_done_marker_synthesizes_terminal | [DONE] 合成终结事件 | 无 finish chunk 时合成 Done(stop)，终态 COMPLETED 不误判断流 |
+| 207 | tests/unit/test_tpm_admission.py | test_tpm_third_acquire_rejected | TPM 窗口超限拒绝 | 40/40/40 第三次 acquire 抛 CONCURRENCY_LIMIT 且 layer_hit=model_tpm |
+| 208 | tests/unit/test_tpm_admission.py | test_tpm_per_alias_isolated | 模型独立限流 | 别名 A 撞 TPM 后别名 B 正常 acquire |
+| 209 | tests/unit/test_tpm_admission.py | test_tpm_window_slides | TPM 窗口滑动 | 推进 61s 后旧记录滑出，可再 acquire |
+| 210 | tests/unit/test_tpm_admission.py | test_reconcile_tpm_replaces_estimate | TPM 对账回填 | reconcile 后该笔估算变实际值；未知 call_id/别名静默跳过 |
+| 211 | tests/unit/test_tpm_admission.py | test_engine_wires_estimate_and_reconcile | 引擎 TPM 接线 | acquire 带非零 estimated_tokens+call_id；UsageEvent 触发 reconcile 传 total_tokens |

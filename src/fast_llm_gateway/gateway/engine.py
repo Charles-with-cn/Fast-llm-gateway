@@ -45,6 +45,7 @@ from .health import HealthTracker
 from .retry import RequestBudget, RetryExecutor
 from .router import DomainRequest, Router
 from .streaming import StreamTerminal, gate_stream
+from .token_estimator import estimate_messages_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -365,11 +366,21 @@ class GatewayEngine:
         await self._router.record(decision)
 
         # 租户标识来自鉴权层（request.state.tenant_key / tenant_rpm），未鉴权时为 default
+        # TPM 守门估算：输入估算 + 输出预留；Responses 的 str input 包装复用估算器
+        if isinstance(req, ChatRequest):
+            est_messages = req.messages
+        elif isinstance(req.input, str):
+            est_messages = [Message(role=Role.USER, content=req.input)]
+        else:
+            est_messages = req.input
+        estimated = estimate_messages_tokens(est_messages) + (req.max_output_tokens or 0)
         slot = self._admission.acquire(
             tenant_key=tenant_key,
             alias=req.requested_model,
             provider=None,
+            estimated_tokens=estimated,
             tenant_rpm=tenant_rpm,
+            call_id=req.request_id,
         )
         try:
             budget = RequestBudget(alias.budget)
@@ -433,6 +444,10 @@ class GatewayEngine:
                                     reasoning_parts.append(event.text)  # 思维链只聚合留痕，不影响回答累积与结构化校验
                                 elif isinstance(event, UsageEvent):
                                     last_usage = event.usage
+                                    # TPM 对账：以真实 usage 替换准入时的估算记录
+                                    self._admission.reconcile_tpm(
+                                        req.requested_model, req.request_id, event.usage.total_tokens
+                                    )
                                 elif isinstance(event, Done):
                                     finish_reason = event.finish_reason
                                 # 首个内容事件到达即记健康成功（每端点只记一次）

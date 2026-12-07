@@ -77,7 +77,7 @@ class AdmissionControl:
         self._global = _Counter(cfg.global_concurrency)
         self._providers: dict[str, _Counter] = {}
         self._tenants: dict[str, tuple[TokenBucket, _Counter]] = {}
-        self._tpm_windows: dict[str, list[tuple[float, int]]] = {}  # 别名 → [(时间戳, 估算 token)]
+        self._tpm_windows: dict[str, list[tuple[float, str, int]]] = {}  # 别名 → [(时间戳, call_id, token)]
 
     def acquire(
         self,
@@ -86,6 +86,7 @@ class AdmissionControl:
         provider: str | None = None,
         estimated_tokens: int = 0,
         tenant_rpm: int | None = None,
+        call_id: str = "",                     # TPM 对账定位键（usage 到达后 reconcile_tpm 按此回填实际值）
     ) -> AdmissionSlot:
         """四层依次获取许可；任一层失败回滚已持有层并抛 CONCURRENCY_LIMIT（stage=queue）。
 
@@ -117,31 +118,31 @@ class AdmissionControl:
             provider_slot = self.acquire_provider(provider)
             callbacks.extend(provider_slot._release_callbacks)
 
-        # ④ 模型 TPM：60s 滑动窗口累计估算 token
+        # ④ 模型 TPM：60s 滑动窗口累计估算 token（usage 到达后 reconcile_tpm 按 call_id 对账）
         model_limit = self._cfg.model.get(alias)
         if model_limit is not None:
             window = self._tpm_windows.setdefault(alias, [])
             now = time.monotonic()
             # 剔除 60s 前记录，保持窗口滑动
             cutoff = now - self._TPM_WINDOW_SECONDS
-            window[:] = [(ts, tokens) for ts, tokens in window if ts >= cutoff]
-            used = sum(tokens for _, tokens in window)
+            window[:] = [(ts, cid, tokens) for ts, cid, tokens in window if ts >= cutoff]
+            used = sum(tokens for _, _, tokens in window)
             if used + estimated_tokens > model_limit.tpm:
                 self._rollback(callbacks)
                 raise self._limit_error("model_tpm")
-            window.append((now, estimated_tokens))
+            window.append((now, call_id, estimated_tokens))
 
         return AdmissionSlot(_release_callbacks=list(reversed(callbacks)))  # 回调按获取逆序
 
-    def acquire_provider(self, provider: str) -> AdmissionSlot:
-        """仅获取供应商并发槽（尝试粒度）：不占用全局/租户配额，避免重复计数。"""
-        provider_limit = self._cfg.provider.get(provider)
-        counter = self._providers.setdefault(
-            provider, _Counter(provider_limit.concurrency if provider_limit else 50)
-        )
-        if not counter.try_acquire():
-            raise self._limit_error("provider_concurrency")
-        return AdmissionSlot(_release_callbacks=[counter.release])
+    def reconcile_tpm(self, alias: str, call_id: str, actual_tokens: int) -> None:
+        """TPM 对账：usage 到达后以实际值替换该笔估算记录；记录已滑出窗口时静默跳过。"""
+        window = self._tpm_windows.get(alias)
+        if not window:
+            return
+        for index, (ts, cid, _) in enumerate(window):
+            if cid == call_id:
+                window[index] = (ts, cid, actual_tokens)
+                return
 
     def acquire_provider(self, provider: str) -> AdmissionSlot:
         """仅获取供应商并发槽：供 fallback 重试循环按尝试粒度使用。
