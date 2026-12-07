@@ -104,3 +104,60 @@ async def test_attempt_record_carries_error_message(make_engine, make_entry, cha
     assert attempt.error_message is not None
     assert attempt.error_message.startswith("upstream exploded: ")
     assert len(attempt.error_message) == 500  # 超长截断
+
+
+async def test_attempt_error_detail_json_truncated(make_engine, make_entry, chat_req, no_real_wait):
+    """验证失败跳 error_detail 为 err.detail 的 JSON（含上游原始 body），超长截断 1000 字符。"""
+    detail = {"status": 502, "body": "raw " + "y" * 2000}
+    error = DomainError(ErrorCode.PROVIDER_5XX, "Provider temporarily unavailable.", layer=Layer.PROVIDER, detail=detail)
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [error])])
+    req = chat_req.model_copy(update={"requested_model": "agent-structured"})  # 无 fallback 链
+    with pytest.raises(DomainError):
+        await engine.chat(req)
+    attempt = repo.attempts[0]
+    assert attempt.error_detail is not None
+    assert attempt.error_detail.startswith('{"status": 502')
+    assert len(attempt.error_detail) == 1000  # 超长截断
+
+
+async def test_trace_error_detail_with_code(make_engine, make_entry, chat_req, no_real_wait):
+    """验证失败端点 Trace 的 error_detail 与 error_code 同存（detail 仅审计侧，不外发）。"""
+    detail = {"status": 502, "body": "upstream raw body"}
+    error = DomainError(ErrorCode.PROVIDER_5XX, "Provider temporarily unavailable.", layer=Layer.PROVIDER, detail=detail)
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [error])])
+    req = chat_req.model_copy(update={"requested_model": "agent-structured"})
+    with pytest.raises(DomainError):
+        await engine.chat(req)
+    trace = repo.records[0]
+    assert trace.error_code == "provider_5xx"
+    assert trace.error_detail is not None and "upstream raw body" in trace.error_detail
+
+
+async def test_attempt_failure_warning_logs_detail(make_engine, make_entry, chat_req, no_real_wait, caplog):
+    """验证每跳失败 warning 含 code/provider/detail 根因（仅受控日志，不外发客户端）。"""
+    error = DomainError(
+        ErrorCode.PROVIDER_5XX, "Provider temporarily unavailable.",
+        layer=Layer.PROVIDER, detail={"status": 502, "body": "vendor internal trace"},
+    )
+    engine, repo, _ = make_engine([make_entry("fake-a/model-x", [error])])
+    req = chat_req.model_copy(update={"requested_model": "agent-structured"})
+    with caplog.at_level(logging.WARNING, logger="fast_llm_gateway.gateway.engine"):
+        with pytest.raises(DomainError):
+            await engine.chat(req)
+    record = next(r for r in caplog.records if "attempt failed" in r.getMessage())
+    text = record.getMessage()
+    assert "provider_5xx" in text and "fake-a" in text and "vendor internal trace" in text
+
+
+async def test_exhausted_error_carries_last_detail(make_engine, make_entry, chat_req, no_real_wait):
+    """验证链耗尽错误的 detail.last_error.detail == 最后一跳的原始 detail。"""
+    err_a = DomainError(ErrorCode.TIMEOUT, "a timeout", layer=Layer.TRANSPORT, detail={"endpoint": "a"})
+    err_b = DomainError(ErrorCode.PROVIDER_5XX, "b 5xx", layer=Layer.PROVIDER, detail={"endpoint": "b"})
+    engine, repo, _ = make_engine([
+        make_entry("fake-a/model-x", [err_a]),
+        make_entry("fake-b/model-y", [err_b]),
+    ])
+    with pytest.raises(DomainError) as exc_info:
+        await engine.chat(chat_req)
+    assert exc_info.value.code is ErrorCode.ALL_PROVIDERS_EXHAUSTED
+    assert exc_info.value.detail["last_error"]["detail"] == {"endpoint": "b"}

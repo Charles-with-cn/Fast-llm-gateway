@@ -42,6 +42,7 @@ class TraceRecord:
     output_validation: str = "skipped"                  # passed / failed / skipped
     # ---- 错误 ----
     error_code: str | None = None                       # 稳定错误码
+    error_detail: str | None = None                     # 失败根因结构明细 JSON（仅审计，不外发客户端）
     error_http_status: int | None = None                # 对外映射的 HTTP 状态码
     provider_request_id: str | None = None              # 上游请求 ID（对账用）
     # ---- 成本 ----
@@ -65,6 +66,7 @@ class AttemptRecord:
     layer_failed: str | None = None           # 失败层级（None 表示成功）
     error_code: str | None = None             # 失败错误码
     error_message: str | None = None          # 失败根因短文本（入库前截断 500 字符；成功为 None）
+    error_detail: str | None = None           # 失败根因结构明细 JSON（入库前截断 1000 字符；成功为 None）
     latency_ms: int = 0                       # 本跳耗时
     parent_attempt_id: int | None = None      # 修复调用关联原调用
 
@@ -120,6 +122,8 @@ class AuditLogger:
             return  # 未接入持久化：静默跳过
         if attempt.error_message is not None:
             attempt.error_message = attempt.error_message[:500]
+        if attempt.error_detail is not None:
+            attempt.error_detail = attempt.error_detail[:1000]
         try:
             await self._repo.insert_attempt(attempt)
         except Exception:

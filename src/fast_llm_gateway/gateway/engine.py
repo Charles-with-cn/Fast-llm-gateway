@@ -268,6 +268,7 @@ class GatewayEngine:
         finish_reason: str | None,
         validation_state: str,
         err_code: str | None,
+        err_detail: str | None,
         provider_request_id: str | None,
         retry_count: int,
         chain: FallbackChain,
@@ -300,6 +301,7 @@ class GatewayEngine:
             terminal_state=terminal.state.value if terminal.state else "failed",
             output_validation=validation_state,
             error_code=err_code,
+            error_detail=err_detail,
             error_http_status=ERROR_HTTP_MAP[ErrorCode(err_code)][0] if err_code else None,
             provider_request_id=provider_request_id,
             cost=cost,
@@ -363,6 +365,7 @@ class GatewayEngine:
                 finish_reason: str | None = None
                 validation_state = "skipped"         # 结构化校验结果：passed / failed / skipped
                 err_code: str | None = None
+                err_detail: str | None = None  # 失败根因结构明细 JSON（与 err_code 同生命周期，成功为 None）
                 text_parts: list[str] = []           # 本端点聚合输出文本（结构化校验用）
                 semantic_ruleset: str | None = None      # L4 规则集引用（name@version#hash）
                 semantic_violations: str | None = None   # L4 违规摘要 JSON
@@ -505,9 +508,10 @@ class GatewayEngine:
                             return  # 流正常结束
                         except DomainError as err:
                             err_code = err.code.value
+                            err_detail = json.dumps(err.detail, ensure_ascii=False, default=str) if err.detail else None
                             last_err = err
                             self._health.record_result(endpoint_id, False)
-                            # 失败跳：记录尝试明细（层级 + 错误码 + 根因短文本）
+                            # 失败跳：记录尝试明细（层级 + 错误码 + 根因短文本 + 结构明细）
                             await self._audit.record_attempt(AttemptRecord(
                                 call_id=req.request_id,
                                 attempt_no=attempt_seq,
@@ -516,8 +520,14 @@ class GatewayEngine:
                                 layer_failed=err.layer.value,
                                 error_code=err.code.value,
                                 error_message=err.message,
+                                error_detail=err_detail,
                                 latency_ms=int((time.monotonic() - attempt_started) * 1000),
                             ))
+                            # 每跳失败留 warning：根因 detail 只进受控日志与审计，不外发客户端
+                            logger.warning(
+                                "attempt failed: code=%s provider=%s model=%s request_id=%s detail=%s",
+                                err.code.value, entry.provider.name, entry.model, req.request_id, err.detail or None,
+                            )
                             if retry.should_retry(err, attempt):
                                 delay = retry.next_delay(attempt, err)  # 退避按当前失败序号计算，与预算检查口径一致
                                 attempt += 1
@@ -540,6 +550,7 @@ class GatewayEngine:
                         finish_reason=finish_reason,
                         validation_state=validation_state,
                         err_code=err_code,
+                        err_detail=err_detail,
                         provider_request_id=provider_request_id,
                         retry_count=attempt - 1,
                         chain=chain,
@@ -559,7 +570,11 @@ class GatewayEngine:
                 detail={
                     "fallback_chain": chain.walked,
                     "last_error": (
-                        {"code": last_err.code.value, "message": last_err.message}
+                        {
+                            "code": last_err.code.value,
+                            "message": last_err.message,
+                            "detail": last_err.detail or None,  # 原始根因随耗尽错误传递（仅日志/审计可读）
+                        }
                         if last_err else None
                     ),
                 },

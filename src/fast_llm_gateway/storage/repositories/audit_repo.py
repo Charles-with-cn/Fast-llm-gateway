@@ -34,6 +34,7 @@ class PgAuditRepo:
                 terminal_state=record.terminal_state,
                 output_validation=record.output_validation,
                 error_code=record.error_code,
+                error_detail=record.error_detail,
                 error_http_status=record.error_http_status,
                 provider_request_id=record.provider_request_id,
                 cost=record.cost.__dict__ if record.cost else None,
@@ -54,6 +55,7 @@ class PgAuditRepo:
                 layer_failed=attempt.layer_failed,
                 error_code=attempt.error_code,
                 error_message=attempt.error_message,
+                error_detail=attempt.error_detail,
                 latency_ms=attempt.latency_ms,
                 parent_attempt_id=attempt.parent_attempt_id,
             ))
