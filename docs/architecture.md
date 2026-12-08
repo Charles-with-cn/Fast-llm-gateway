@@ -123,6 +123,7 @@ Fast-llm-Gateway/
 | 领域事件 | Responses SSE 帧 |
 |---|---|
 | MessageStart | `response.created` → `response.output_item.added` → `response.content_part.added` |
+| ReasoningDelta | `output_item.added(type=reasoning)` → `reasoning_summary_part.added` → `reasoning_summary_text.delta`；首个内容事件时 `part.done` + `item.done` 收尾 |
 | ContentDelta | `response.output_text.delta` |
 | ToolCallDelta | `response.function_call_arguments.delta`（item_id 关联） |
 | UsageEvent | 不发帧，缓存并入 `response.completed` 的 usage（含 cached/reasoning 细目） |

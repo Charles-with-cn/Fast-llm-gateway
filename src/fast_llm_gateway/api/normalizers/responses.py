@@ -18,6 +18,7 @@ from ...domain.events import (
     ErrorEvent,
     MessageStart,
     Notice,
+    ReasoningDelta,
     StreamEvent,
     ToolCallDelta,
     UsageEvent,
@@ -120,6 +121,16 @@ def _function_call_item(tc_id: str, name: str, arguments: str) -> dict:
     }
 
 
+def _reasoning_item(item_id: str, text: str, status: str) -> dict:
+    """构造 reasoning 输出项对象（思维链独立输出项，summary 为聚合全文分片）。"""
+    return {
+        "id": item_id,
+        "type": "reasoning",
+        "status": status,
+        "summary": [{"type": "summary_text", "text": text}] if status == "completed" else [],
+    }
+
+
 def _response_object(
     response_id: str,
     created_at: int,
@@ -169,20 +180,64 @@ async def _encode_events(
 ) -> AsyncIterator[str]:
     """领域事件流 → Responses 事件 SSE 状态机（内部实现）。
 
-    帧序列：created → output_item.added → content_part.added → 增量帧
-    → output_text.done → content_part.done → output_item.done → completed。
+    帧序列：created → 懒开启输出项 → 增量帧 → 收尾帧 → completed。
+    懒开启：MessageStart 只发 created；output_item.added + content_part.added 推迟到
+    首个 ContentDelta（无思维链时帧序列与旧版逐帧一致，仅开启帧位置后移）。
+    思维链：ReasoningDelta 编码为独立 reasoning 输出项（先想后答），首个内容事件时
+    part.done（聚合全文）+ item.done 收尾；completed.output = [reasoning, message]。
     UsageEvent 不发帧（缓存并入 completed）；Notice 编码为 SSE 注释行；
     ErrorEvent 发 failed 帧后终止（detail/内部信息不外发）。
     """
     created_at = int(time.time())
     item_id = f"{response_id}-msg"
+    reasoning_id = f"{response_id}-rs"
     model = ""
     text_parts: list[str] = []
     usage: Usage | None = None
+    next_index = 0                     # 输出项序号分配器：reasoning/message 懒开启时领取
+    reasoning_open = False             # reasoning 输出项开启中（待首个内容事件收尾）
+    reasoning_index = 0                # reasoning 输出项序号（懒开启时领取）
+    reasoning_parts: list[str] = []    # 思维链聚合
+    message_open = False               # message 输出项已开启
+    message_index = 0                  # message 输出项序号（懒开启时领取，开启后各帧统一使用）
 
     def _frame(payload: dict) -> str:
         """单帧编码：data 行 + 空行。"""
         return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    def _message_open_frames() -> list[str]:
+        """message 输出项懒开启两帧：output_item.added + content_part.added。"""
+        return [
+            _frame({
+                "type": "response.output_item.added",
+                "output_index": message_index,
+                "item": _message_item(item_id, "", "in_progress"),
+            }),
+            _frame({
+                "type": "response.content_part.added",
+                "item_id": item_id,
+                "output_index": message_index,
+                "content_index": 0,
+                "part": _text_part(""),
+            }),
+        ]
+
+    def _reasoning_close_frames(full_reasoning: str) -> list[str]:
+        """reasoning 输出项收尾两帧：part.done（聚合全文）+ item.done（completed）。"""
+        return [
+            _frame({
+                "type": "response.reasoning_summary_part.done",
+                "item_id": reasoning_id,
+                "output_index": reasoning_index,
+                "summary_index": 0,
+                "part": {"type": "summary_text", "text": full_reasoning},
+            }),
+            _frame({
+                "type": "response.output_item.done",
+                "output_index": reasoning_index,
+                "item": _reasoning_item(reasoning_id, full_reasoning, "completed"),
+            }),
+        ]
 
     async for event in stream:
         if isinstance(event, MessageStart):
@@ -191,24 +246,48 @@ async def _encode_events(
                 "type": "response.created",
                 "response": _response_object(response_id, created_at, model, "in_progress"),
             })
+            # 开启帧推迟到首个 ContentDelta（懒开启）：先想后答场景 reasoning 输出项先行
+        elif isinstance(event, ReasoningDelta):
+            reasoning_parts.append(event.text)
+            if not reasoning_open:
+                reasoning_open = True
+                reasoning_index = next_index
+                next_index += 1
+                yield _frame({
+                    "type": "response.output_item.added",
+                    "output_index": reasoning_index,
+                    "item": {"id": reasoning_id, "type": "reasoning", "status": "in_progress", "summary": []},
+                })
+                yield _frame({
+                    "type": "response.reasoning_summary_part.added",
+                    "item_id": reasoning_id,
+                    "output_index": reasoning_index,
+                    "summary_index": 0,
+                    "part": {"type": "summary_text", "text": ""},
+                })
             yield _frame({
-                "type": "response.output_item.added",
-                "output_index": 0,
-                "item": _message_item(item_id, "", "in_progress"),
-            })
-            yield _frame({
-                "type": "response.content_part.added",
-                "item_id": item_id,
-                "output_index": 0,
-                "content_index": 0,
-                "part": _text_part(""),
+                "type": "response.reasoning_summary_text.delta",
+                "item_id": reasoning_id,
+                "output_index": reasoning_index,
+                "summary_index": 0,
+                "delta": event.text,
             })
         elif isinstance(event, ContentDelta):
+            if reasoning_open:
+                reasoning_open = False
+                for frame in _reasoning_close_frames("".join(reasoning_parts)):
+                    yield frame  # 先想后答：思维链在正文前收尾
+            if not message_open:
+                message_open = True
+                message_index = next_index
+                next_index += 1
+                for frame in _message_open_frames():
+                    yield frame
             text_parts.append(event.text)
             yield _frame({
                 "type": "response.output_text.delta",
                 "item_id": item_id,
-                "output_index": 0,
+                "output_index": message_index,
                 "content_index": 0,
                 "delta": event.text,
             })
@@ -229,31 +308,45 @@ async def _encode_events(
             )
             yield f": {payload}\n\n"
         elif isinstance(event, Done):
+            if reasoning_open:
+                reasoning_open = False
+                for frame in _reasoning_close_frames("".join(reasoning_parts)):
+                    yield frame  # 仅思维链无正文：reasoning 在 Done 处收尾
+            if not message_open:
+                message_open = True
+                message_index = next_index
+                next_index += 1
+                for frame in _message_open_frames():
+                    yield frame  # 懒开启同一逻辑：空 message item 开闭
             full_text = "".join(text_parts)
             yield _frame({
                 "type": "response.output_text.done",
                 "item_id": item_id,
-                "output_index": 0,
+                "output_index": message_index,
                 "content_index": 0,
                 "text": full_text,
             })
             yield _frame({
                 "type": "response.content_part.done",
                 "item_id": item_id,
-                "output_index": 0,
+                "output_index": message_index,
                 "content_index": 0,
                 "part": _text_part(full_text),
             })
             yield _frame({
                 "type": "response.output_item.done",
-                "output_index": 0,
+                "output_index": message_index,
                 "item": _message_item(item_id, full_text, "completed"),
             })
+            output_items = [_message_item(item_id, full_text, "completed")]
+            if reasoning_parts:
+                # 思维链存在时 completed.output = [reasoning(全文), message]，先想后答
+                output_items.insert(0, _reasoning_item(reasoning_id, "".join(reasoning_parts), "completed"))
             yield _frame({
                 "type": "response.completed",
                 "response": _response_object(
                     response_id, created_at, model, "completed",
-                    output=[_message_item(item_id, full_text, "completed")],
+                    output=output_items,
                     usage=usage,
                 ),
             })

@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：36 个测试文件，219 个测试方法，全部通过。
+当前规模：36 个测试文件，223 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -227,3 +227,7 @@
 | 218 | tests/unit/test_rejection_and_trace.py | test_nonstream_write_once_failed_then_repair | 非流式 write-once | 首轮 (failed,failed) + 修复轮 (completed,passed)，修复成功交付 |
 | 219 | tests/unit/test_rejection_and_trace.py | test_nonstream_repair_exhausted_write_once | 修复耗尽逐轮留痕 | 原始+2 修复共 3 次调用、3 条 (failed,failed) trace，零重复成功记录 |
 | 220 | tests/unit/test_rejection_and_trace.py | test_upstream_4xx_code_and_http_map | UPSTREAM_4XX 契约 | HTTP 400/invalid_request_error、不重试不 fallback、文案与 detail 透传 |
+| 221 | tests/unit/test_responses_encoder.py | test_reasoning_full_frame_sequence | 思维链流全序列 | created → reasoning added/part added/delta×2 → part done/item done（全文）→ message added(index=1)/part added/delta → 收尾四帧 → completed.output=[reasoning(全文), message]，reasoning id={rid}-rs |
+| 222 | tests/unit/test_responses_encoder.py | test_no_reasoning_regression | 无思维链回归 | message item index=0，帧序列与修复前一致（仅开启帧推迟到首个 ContentDelta），completed.output 仅 message |
+| 223 | tests/unit/test_responses_encoder.py | test_reasoning_only_no_content | 仅思维链无正文 | reasoning 于 Done 处收尾（全文）+ 空 message item 开闭 + completed 形状完整 |
+| 224 | tests/unit/test_responses_encoder.py | test_interleaved_content_before_reasoning | 交错免疫 | ContentDelta 先于 ReasoningDelta：message 开 index=0、reasoning 懒开启 index=1，各帧 output_index 一致，completed.output=[reasoning, message] |
