@@ -61,7 +61,7 @@ def to_domain(req: ResponsesApiRequest, request_id: str) -> ResponsesRequest:
             DomainResponseFormat(
                 type=req.text.format.type,
                 json_schema=(
-                    {"name": req.text.format.name, "schema": req.text.format.schema,
+                    {"name": req.text.format.name, "schema": req.text.format.schema_,
                      "description": req.text.format.description, "strict": req.text.format.strict}
                     if req.text.format.type == "json_schema" else None
                 ),

@@ -23,14 +23,14 @@ class TextFormat(StrictModel):
 
     type: Literal["text", "json_object", "json_schema"] = "text"
     name: str | None = Field(None, max_length=64, description="Schema 名称（json_schema 时必填）")
-    schema: dict | None = Field(None, description="JSON Schema 对象（json_schema 时必填）")
+    schema_: dict | None = Field(None, alias="schema", description="JSON Schema 对象（json_schema 时必填）")
     description: str | None = None
     strict: bool | None = None
 
     @model_validator(mode="after")
     def _require_schema_fields(self) -> TextFormat:
         """json_schema 档必须携带 name 与 schema（OpenAI 官方语义）。"""
-        if self.type == "json_schema" and (not self.name or not self.schema):
+        if self.type == "json_schema" and (not self.name or not self.schema_):
             raise ValueError("json_schema 档 name 与 schema 必填")
         return self
 
