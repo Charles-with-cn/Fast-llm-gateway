@@ -175,6 +175,7 @@ Gateway 无 Run 概念（Run/重放/任务持久化归 Harness）：
 ### 5.5 Structured Output
 
 - **两层保证**：请求带 JSON Schema（供应商约束）+ 返回后 jsonschema 本地校验（L4，供应商保证 ≠ 应用层安全）
+- **双形态同口径**：responses 侧 `text.format` 全链（schema 放行/领域映射/能力门/载荷/校验修复，与 chat 同口径）
 - **校验档位**：`json_schema` 档全量校验；`json_object` 档 parse-only 校验（合法 JSON 且非空），不存在"声明不校验"的档
 - **流式由客户端选择，网关不强制缓冲**；校验在流结束后执行
 - **write-once 校验（非流式）**：校验在 `_run` 内完成，校验结论先于 Trace 落库（落库即终态）；失败 raise `SCHEMA_VIOLATION`（detail 携坏输出供修复与取证），由 `chat()` 修复循环接管；流式维持行内修复/ErrorEvent

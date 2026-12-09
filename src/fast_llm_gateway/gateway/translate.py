@@ -13,7 +13,8 @@ def chat_to_responses(req: ChatRequest) -> ResponsesRequest:
 
     messages 直接作为 input（Responses 的 input 接受含 system 角色的消息列表，
     不强行拆到 instructions，避免语义重排）；stop/seed/parallel_tool_calls
-    无 Responses 对应物，静默丢弃（尽力而为参数，非能力承诺）。
+    无 Responses 对应物，静默丢弃（尽力而为参数，非能力承诺）；
+    结构化格式领域同源（ResponseFormat）直接透传为 text_format。
     """
     return ResponsesRequest(
         request_id=req.request_id,
@@ -26,6 +27,7 @@ def chat_to_responses(req: ChatRequest) -> ResponsesRequest:
         top_p=req.top_p,
         tools=req.tools,
         tool_choice=req.tool_choice,
+        text_format=req.response_format,
     )
 
 
@@ -33,7 +35,8 @@ def responses_to_chat(req: ResponsesRequest) -> ChatRequest:
     """Responses 领域请求 → Chat 领域请求（端点仅原生支持 chat 时的桥接）。
 
     instructions 翻译为前置 system message（官方语义等价物）；
-    input 为纯文本时包装为单条 user message。
+    input 为纯文本时包装为单条 user message；
+    结构化格式领域同源（ResponseFormat）直接透传为 response_format。
     """
     if isinstance(req.input, str):
         messages = [Message(role=Role.USER, content=req.input)]
@@ -51,4 +54,5 @@ def responses_to_chat(req: ResponsesRequest) -> ChatRequest:
         top_p=req.top_p,
         tools=req.tools,
         tool_choice=req.tool_choice,
+        response_format=req.text_format,
     )

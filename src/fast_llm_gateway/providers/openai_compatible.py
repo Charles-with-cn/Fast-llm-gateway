@@ -350,6 +350,18 @@ class OpenAICompatibleAdapter:
             payload["temperature"] = req.temperature
         if req.top_p is not None:
             payload["top_p"] = req.top_p
+        if req.text_format:
+            # 领域嵌套结构 → Responses 扁平 text.format（name 缺省 output，对齐 Kimi 开放平台语义）
+            fmt: dict = {"type": req.text_format.type}
+            if req.text_format.type == "json_schema" and req.text_format.json_schema:
+                spec = req.text_format.json_schema
+                fmt["name"] = spec.get("name") or "output"
+                fmt["schema"] = spec.get("schema", {})
+                if spec.get("description"):
+                    fmt["description"] = spec["description"]
+                if spec.get("strict") is not None:
+                    fmt["strict"] = spec["strict"]
+            payload["text"] = {"format": fmt}
         return payload
 
     async def _responses_stream_sse(self, req: ResponsesRequest) -> AsyncIterator[StreamEvent]:

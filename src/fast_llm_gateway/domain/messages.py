@@ -116,6 +116,7 @@ class ResponsesRequest(BaseModel):
     top_p: float | None = None              # 核采样概率阈值
     tools: list[ToolDefinition] | None = None       # 可用工具列表
     tool_choice: Literal["auto", "none", "required"] | None = None  # 工具选择策略
+    text_format: ResponseFormat | None = None  # 结构化输出要求（text.format 翻译为共享领域结构）
 
 
 # ---------- 聚合结果 ----------

@@ -169,6 +169,8 @@
 | `tools[].type` | string | 否 | 工具类型，固定为 function |
 | `tools[].function` | object | 是 | 函数定义 |
 | `tool_choice` | `auto` \| `none` \| `required` \| null | 否 | 工具调用策略 |
+| `text` | object \| null | 否 | 输出文本配置（format 结构化约束） |
+| `text.format` | object | 是 |  |
 
 **返回参数**（200）：
 

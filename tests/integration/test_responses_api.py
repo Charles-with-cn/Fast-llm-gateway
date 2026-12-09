@@ -92,6 +92,66 @@ async def test_capability_gap_bridged(api, make_entry):
     assert isinstance(env.entries[0].adapter.calls[0], ChatRequest)  # 桥接证据：上游收到翻译后的 ChatRequest
 
 
+async def test_text_format_json_object_accepted(api, make_entry):
+    """231 验证 text.format json_object 放行：不再被 L1 拒绝，正常 200 出参。"""
+    from fast_llm_gateway.domain.capabilities import JsonSchemaSupport
+
+    caps = Capabilities(api_shapes=[ApiShape.RESPONSES], json_schema=JsonSchemaSupport.JSON_OBJECT)
+    entries = [make_entry("fake-a/model-x", [ok_events(text="{}")], capabilities=caps)]
+    env = api(entries)
+    async with env.client as client:
+        resp = await client.post("/v1/responses", json={
+            "model": "agent-fast", "input": "hi",
+            "text": {"format": {"type": "json_object"}},
+        })
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "completed"
+
+
+async def test_text_format_json_schema_requires_name_and_schema(api, make_entry):
+    """232 验证 json_schema 档缺 name/schema → 400（L1 语法校验）。"""
+    env = api(_responses_entries(make_entry))
+    async with env.client as client:
+        resp = await client.post("/v1/responses", json={
+            "model": "agent-fast", "input": "hi",
+            "text": {"format": {"type": "json_schema"}},
+        })
+    assert resp.status_code == 400
+
+
+async def test_text_format_capability_gate(api, make_entry):
+    """235 验证能力门：端点 json_schema=none + json_object → 400；json_schema 档非 NATIVE → 400。"""
+    from fast_llm_gateway.domain.capabilities import JsonSchemaSupport
+
+    caps_none = Capabilities(api_shapes=[ApiShape.RESPONSES], json_schema=JsonSchemaSupport.NONE)
+    entries_none = [
+        make_entry("fake-a/model-x", [ok_events()], capabilities=caps_none),
+        make_entry("fake-b/model-y", [ok_events(resolved_model="fake-b/model-y")], capabilities=caps_none),
+    ]
+    env = api(entries_none)
+    async with env.client as client:
+        resp = await client.post("/v1/responses", json={
+            "model": "agent-fast", "input": "hi",
+            "text": {"format": {"type": "json_object"}},
+        })
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "unsupported_capability"
+
+    caps_obj = Capabilities(api_shapes=[ApiShape.RESPONSES], json_schema=JsonSchemaSupport.JSON_OBJECT)
+    entries_obj = [
+        make_entry("fake-a/model-x", [ok_events()], capabilities=caps_obj),
+        make_entry("fake-b/model-y", [ok_events(resolved_model="fake-b/model-y")], capabilities=caps_obj),
+    ]
+    env2 = api(entries_obj)
+    async with env2.client as client:
+        resp2 = await client.post("/v1/responses", json={
+            "model": "agent-fast", "input": "hi",
+            "text": {"format": {"type": "json_schema", "name": "s", "schema": {"type": "object"}}},
+        })
+    assert resp2.status_code == 400
+    assert resp2.json()["error"]["code"] == "unsupported_capability"
+
+
 async def test_unsupported_params_listed(api, make_entry):
     """验证不支持字段全量列出：store/background 一次列全。"""
     env = api(_responses_entries(make_entry))

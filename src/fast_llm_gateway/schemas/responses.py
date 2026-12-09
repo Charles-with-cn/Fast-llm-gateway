@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .openai import ChatMessage, StrictModel, Tool
 
@@ -16,6 +16,29 @@ KNOWN_UNSUPPORTED_RESPONSES_PARAMS = {
     "previous_response_id", "store", "background", "include",
     "metadata", "truncation", "service_tier", "reasoning",
 }
+
+
+class TextFormat(StrictModel):
+    """Responses text.format：扁平结构（name/schema 直接挂在 format 下，区别于 chat 的嵌套 json_schema）。"""
+
+    type: Literal["text", "json_object", "json_schema"] = "text"
+    name: str | None = Field(None, max_length=64, description="Schema 名称（json_schema 时必填）")
+    schema: dict | None = Field(None, description="JSON Schema 对象（json_schema 时必填）")
+    description: str | None = None
+    strict: bool | None = None
+
+    @model_validator(mode="after")
+    def _require_schema_fields(self) -> TextFormat:
+        """json_schema 档必须携带 name 与 schema（OpenAI 官方语义）。"""
+        if self.type == "json_schema" and (not self.name or not self.schema):
+            raise ValueError("json_schema 档 name 与 schema 必填")
+        return self
+
+
+class TextConfig(StrictModel):
+    """text 配置对象（verbosity 等不支持字段由 extra=forbid 拒绝）。"""
+
+    format: TextFormat
 
 
 class ResponsesApiRequest(StrictModel):
@@ -30,6 +53,7 @@ class ResponsesApiRequest(StrictModel):
     top_p: float | None = Field(None, ge=0, le=1, description="核采样概率阈值")
     tools: list[Tool] | None = Field(None, description="可用工具列表")
     tool_choice: Literal["auto", "none", "required"] | None = Field(None, description="工具调用策略")
+    text: TextConfig | None = Field(None, description="输出文本配置（format 结构化约束）")
 
 
 class ResponsesUsageDetails(BaseModel):

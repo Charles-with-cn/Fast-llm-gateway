@@ -10,7 +10,7 @@ import json
 import time
 from typing import AsyncIterator
 
-from ...domain.capabilities import Capabilities
+from ...domain.capabilities import Capabilities, JsonSchemaSupport
 from ...domain.errors import DomainError, ErrorCode, Layer
 from ...domain.events import (
     ContentDelta,
@@ -26,6 +26,7 @@ from ...domain.events import (
 from ...domain.messages import (
     AssistantResult,
     Message,
+    ResponseFormat as DomainResponseFormat,
     ResponsesRequest,
     Role,
     ToolDefinition,
@@ -56,6 +57,17 @@ def to_domain(req: ResponsesApiRequest, request_id: str) -> ResponsesRequest:
             for t in req.tools
         ] if req.tools else None,
         tool_choice=req.tool_choice,
+        text_format=(
+            DomainResponseFormat(
+                type=req.text.format.type,
+                json_schema=(
+                    {"name": req.text.format.name, "schema": req.text.format.schema,
+                     "description": req.text.format.description, "strict": req.text.format.strict}
+                    if req.text.format.type == "json_schema" else None
+                ),
+            )
+            if req.text and req.text.format.type != "text" else None
+        ),
     )
 
 
@@ -65,6 +77,12 @@ def capability_gaps(req: ResponsesRequest, caps: Capabilities) -> list[str]:
     # api_shape 不再作为缺口：缺客户端形态的端点由引擎桥接翻译（原生优先），真能力缺口（tools 等）仍在此拒绝
     if req.tools and not caps.tools:
         gaps.append("tools")
+    if req.text_format:
+        # 结构化能力门（与 chat 同口径）：json_schema 需 NATIVE，json_object 拒绝 NONE
+        if req.text_format.type == "json_schema" and caps.json_schema is not JsonSchemaSupport.NATIVE:
+            gaps.append("json_schema")
+        if req.text_format.type == "json_object" and caps.json_schema is JsonSchemaSupport.NONE:
+            gaps.append("json_object")
     return gaps
 
 

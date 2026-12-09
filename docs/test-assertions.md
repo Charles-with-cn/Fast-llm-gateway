@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：37 个测试文件，229 个测试方法，全部通过。
+当前规模：38 个测试文件，237 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -237,3 +237,11 @@
 | 228 | tests/unit/test_protocol_bridge.py | test_api_shape_no_longer_hard_reject | api_shape 门控解除 | 仅 responses 端点正常路由 chat 请求；tools 真缺口仍拒（ALL_PROVIDERS_EXHAUSTED，回归） |
 | 229 | tests/unit/test_protocol_bridge.py | test_str_input_bridged_to_user_message | str input 桥接 | input:str → messages=[user]，instructions→system 前置；反向 messages 直映不拆 instructions |
 | 230 | tests/unit/test_protocol_bridge.py | test_bridged_streaming_end_to_end | 桥接流式端到端 | chat 流式 → responses-only 端点 → SSE 完整（chunk + [DONE] 终结） |
+| 231 | tests/integration/test_responses_api.py | test_text_format_json_object_accepted | text.format 放行 | json_object 档不再 L1 拒绝，200 出参 |
+| 232 | tests/integration/test_responses_api.py | test_text_format_json_schema_requires_name_and_schema | json_schema 必填校验 | 缺 name/schema → 400 |
+| 233 | tests/unit/test_responses_structured.py | test_text_format_domain_mapping | 领域映射 | 扁平 text.format → 嵌套 ResponseFormat（name/schema/strict/description 入 dict）；text 档不产出 |
+| 234 | tests/unit/test_responses_structured.py | test_adapter_payload_text_format_flat | adapter 载荷 | text.format 扁平结构，name 缺省 output、strict 透传、json_object 仅 type |
+| 235 | tests/integration/test_responses_api.py | test_text_format_capability_gate | 结构化能力门 | json_schema=none + json_object → 400；json_schema 档非 NATIVE → 400 |
+| 236 | tests/unit/test_responses_structured.py | test_responses_write_once_failed_trace | responses write-once | 非流式非法 JSON → trace failed/failed + SCHEMA_VIOLATION（repair 关） |
+| 237 | tests/unit/test_responses_structured.py | test_responses_repair_connected | responses 修复接通 | 修复成功交付；chat 形态修复请求经桥接回 responses 上游；failed→passed 双 trace |
+| 238 | tests/unit/test_responses_structured.py | test_translate_format_roundtrip | 翻译互映 | response_format ↔ text_format 双向桥接往返一致；无格式双向 None |

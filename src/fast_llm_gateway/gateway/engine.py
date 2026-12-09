@@ -117,6 +117,11 @@ def _extract_json(content: str) -> str:
     return content
 
 
+def _structured_format(req: DomainRequest) -> ResponseFormat | None:
+    """取请求的结构化格式（双形态统一访问口）。"""
+    return req.response_format if isinstance(req, ChatRequest) else req.text_format
+
+
 class GatewayEngine:
     """Gateway 门面实现：路由决策驱动的 fallback 链 × 重试循环 + 结构化修复 + 可观测性。"""
 
@@ -205,8 +210,19 @@ class GatewayEngine:
         tenant_key: str = "default",
         tenant_rpm: int | None = None,
     ) -> AssistantResult:
-        """Responses 形态非流式调用：事件流的聚合形态（复用统一执行器，不新增业务逻辑）。"""
-        return await collect(self.responses_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
+        """Responses 形态非流式调用：事件流聚合形态；结构化校验在 _run 内完成（write-once）。"""
+        try:
+            return await collect(self.responses_stream(req, run_id, step_id, prompt_info, tenant_key, tenant_rpm))
+        except DomainError as err:
+            # _run 内校验失败：trace 已落 FAILED，此处接管修复循环（与 chat 同口径）
+            if err.code is ErrorCode.SCHEMA_VIOLATION and req.text_format:
+                bad = AssistantResult(
+                    message=Message(role=Role.ASSISTANT, content=err.detail.get("bad_output", "")),
+                    finish_reason="stop",
+                    resolved_model="",
+                )
+                return await self._repair_loop(req, bad)
+            raise
 
     async def _safe_audit(self, coro) -> None:  # type: ignore[no-untyped-def]
         """Trace 异常隔离：审计写入失败降级为 warning，绝不传播到请求链路，防止成功调用因可观测性故障变 500。"""
@@ -215,7 +231,7 @@ class GatewayEngine:
         except Exception:
             logger.warning("audit write failed", exc_info=True)
 
-    async def _repair_loop(self, req: ChatRequest, result: AssistantResult) -> AssistantResult:
+    async def _repair_loop(self, req: DomainRequest, result: AssistantResult) -> AssistantResult:
         """非流式修复：有限次数、共享请求预算；修复输出在 _run 内完成校验（write-once），通过即交付，耗尽明确报错。"""
         repair_cfg = self._cfg.aliases[req.requested_model].repair
         if not repair_cfg.enabled:
@@ -234,15 +250,16 @@ class GatewayEngine:
                 )  # 校验仍失败：以最新输出进入下一轮修复
         raise self._schema_error(req)
 
-    def _build_repair_request(self, req: ChatRequest, bad: AssistantResult, attempt: int) -> ChatRequest:
-        """构造修复请求：新 call_id（{原id}-repair-{N}）关联原调用，修复消息 = 原消息 + 错误输出 + 模板化修复指令。"""
-        fmt = req.response_format
+    def _build_repair_request(self, req: DomainRequest, bad: AssistantResult, attempt: int) -> ChatRequest:
+        """构造修复请求：统一 chat 形态（responses 原请求经翻译器还原），新 call_id 关联原调用。"""
+        base = req if isinstance(req, ChatRequest) else responses_to_chat(req)
+        fmt = base.response_format
         bad_content = bad.message.content if isinstance(bad.message.content, str) else ""
         error = self._validator.validate(bad_content, fmt).error or "unknown validation error"
-        return req.model_copy(update={
+        return base.model_copy(update={
             "request_id": f"{req.request_id}-repair-{attempt}",
             "messages": [
-                *req.messages,
+                *base.messages,
                 bad.message,
                 Message(role=Role.USER, content=REPAIR_TEMPLATE.format(
                     schema=json.dumps(fmt.json_schema, ensure_ascii=False) if fmt and fmt.json_schema else "{}",
@@ -259,8 +276,9 @@ class GatewayEngine:
             layer=Layer.SEMANTIC,
         )
 
-    async def _repair_text(self, req: ChatRequest, bad_text: str, repair_cfg: RepairCfg) -> str | None:
+    async def _repair_text(self, req: DomainRequest, bad_text: str, repair_cfg: RepairCfg) -> str | None:
         """流式路径的结构化修复：以聚合文本构造修复请求，非流式重试并重新校验，全部失败返回 None。"""
+        fmt = _structured_format(req)
         for attempt in range(1, repair_cfg.max_attempts + 1):
             bad_result = AssistantResult(
                 message=Message(role=Role.ASSISTANT, content=bad_text),
@@ -274,7 +292,7 @@ class GatewayEngine:
                 return None  # 修复调用本身失败：不再嵌套重试，直接判修复失败
             content = result.message.content
             if isinstance(content, str):
-                if self._validator.validate(content, req.response_format).error is None:
+                if self._validator.validate(content, fmt).error is None:
                     return content
                 bad_text = content  # 仍未通过：以最新输出继续下一轮修复
         return None
@@ -508,17 +526,13 @@ class GatewayEngine:
                             timer.mark("done")
                             text_parts = attempt_parts
 
-                            # 流正常结束：结构化输出本地校验（write-once：流式/非流式统一在此判定，
-                            # 非流式失败落 FAILED Trace 后抛出，由 chat() 接管修复循环，不再二次校验）
-                            if (
-                                terminal.state is TerminalState.COMPLETED
-                                and shape == "chat"
-                                and isinstance(req, ChatRequest)
-                                and req.response_format
-                            ):
+                            # 流正常结束：结构化输出本地校验（write-once：流式/非流式/双形态统一在此判定，
+                            # 非流式失败落 FAILED Trace 后抛出，由 chat()/responses() 接管修复循环，不再二次校验）
+                            fmt = _structured_format(req)
+                            if terminal.state is TerminalState.COMPLETED and fmt is not None:
                                 repair_cfg = self._cfg.aliases[req.requested_model].repair
                                 full_text = "".join(text_parts)
-                                vr = self._validator.validate(full_text, req.response_format)
+                                vr = self._validator.validate(full_text, fmt)
                                 if vr.error is None:
                                     validation_state = "passed"
                                     if vr.extracted is not None and vr.extracted != full_text:
