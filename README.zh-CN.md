@@ -6,14 +6,15 @@
 
 ## 功能特性
 
-- **OpenAI Compatible API** — `/v1/chat/completions` 与 `/v1/responses` 双形态（流式/非流式），FastAPI + Pydantic 构建
+- **OpenAI Compatible API** — `/v1/chat/completions` 与 `/v1/responses` 双形态（流式/非流式），双形态各自支持能力门控的结构化输出（`response_format` / `text.format`），FastAPI + Pydantic 构建
+- **协议桥接** — 客户端契约与上游协议解耦：原生优先分派 + Chat↔Responses 自动互译兜底，任一客户端契约可达全部已配置模型
 - **多 Provider 配置** — 通过 `config/config.yaml` 声明多个 OpenAI-compatible Provider，API Key 经环境变量注入
 - **模型别名** — 对外暴露稳定别名，内部映射到具体 Provider/模型，切换上游对客户端透明
 - **重试与 Fallback** — 按错误层级可配置的重试策略（指数退避、尊重 Retry-After）与多 Provider fallback 链，别名级预算守门
 - **四层调用成功校验** — Transport（DNS/超时/连接）→ Provider（429/5xx/认证）→ Protocol（缺 choices/未知事件）→ Semantic（Schema 与声明式业务规则）
-- **流式输出** — SSE 转发，采集 TTFT，首 chunk 闸门与终态机
+- **流式输出** — SSE 转发，采集 TTFT，首 chunk 闸门与终态机，思维链一等公民（chat `delta.reasoning_content` / responses reasoning 输出项）
 - **Prompt 模板** — 文件即真相源，name+version+hash 不可变，沙箱渲染与 context 预算守门
-- **调用审计与指标** — PostgreSQL 持久化九维度 Trace、逐跳 attempts、成本冻结、Prometheus 指标
+- **调用审计与指标** — PostgreSQL 持久化九维度 Trace、逐跳 attempts、成本冻结、前置拒绝统一审计（REJECTED）、Prometheus 指标
 - **鉴权与限流** — API Key 鉴权（哈希存储 + admin 发放接口）、四层许可（全局/租户/供应商/TPM）
 - **幂等** — 非流式请求 Idempotency-Key 支持，内存/PG 双模式 single-flight
 - **健康检查与管理接口** — `/health`、`/health/providers`、熔断状态机 + 主动探测、`/admin/keys` 密钥发放
@@ -55,7 +56,7 @@ uvicorn fast_llm_gateway.main:app --reload
 **验证：**
 
 ```bash
-pytest tests/ -q                    # 161 个测试，全离线
+pytest tests/ -q                    # 246 个测试，全离线
 curl http://localhost:8000/health   # {"status": "ok"}
 ```
 
@@ -69,7 +70,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer <your-gateway-api-key>" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gpt-fast",
+    "model": "agent-default-kimi",
     "messages": [{"role": "user", "content": "你好"}],
     "stream": true
   }'
@@ -127,7 +128,7 @@ flowchart TD
     K --> L[出站编码<br>chat to_sse / responses to_responses_sse]
     L --> M[L4-a Structured Schema 校验 + 自治修复]
     M --> N[L4-b SemanticValidator 业务规则<br>audit_only 记录 / truncate 422]
-    N --> O[终态机 completed / failed / cancelled]
+    N --> O[终态机 completed / failed / rejected]
     O --> P[call_records 九维度 + call_attempts 逐跳<br>PostgreSQL 五表 / repo=None 降级]
     Q[HealthProber 主动探测<br>仅熔断期间 GET /models，默认关闭] -.->|record_probe 关闸| F
 ```
@@ -178,8 +179,8 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 ## 文档
 
 - [架构文档](docs/architecture.md) — 请求流程、四层校验、配置与数据模型设计
-- [断言清单](docs/test-assertions.md) — 161 条测试断言登记（覆盖统计与管理）
+- [断言清单](docs/test-assertions.md) — 246 条测试断言登记（覆盖统计与管理）
 
 ## 状态
 
-全部功能域已落地：双形态 API（Chat/Responses 双模式 + 幂等）、四层调用成功校验（含业务规则引擎）、Prompt 行为契约、可观测性（Trace 九维度 + 逐跳 + Metrics）、storage 持久化（五表 + Alembic + 双模式）、鉴权/限流/密钥发放、健康状态机 + 主动探测。161 个测试全离线通过。
+全部功能域已落地：双形态 API（Chat/Responses 双模式 + 幂等）、协议桥接与双形态结构化输出、四层调用成功校验（含业务规则引擎）、Prompt 行为契约、可观测性（Trace 九维度 + 逐跳 + 前置拒绝统一审计 + Metrics）、storage 持久化（五表 + Alembic + 双模式）、鉴权/限流/密钥发放、健康状态机 + 主动探测。246 个测试全离线通过。

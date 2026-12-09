@@ -6,14 +6,15 @@ An OpenAI-compatible LLM gateway built with FastAPI + Pydantic: unify multiple O
 
 ## Features
 
-- **OpenAI Compatible API** — Dual-form endpoints `/v1/chat/completions` and `/v1/responses` (streaming & non-streaming), built on FastAPI + Pydantic
+- **OpenAI Compatible API** — Dual-form endpoints `/v1/chat/completions` and `/v1/responses` (streaming & non-streaming) with capability-gated structured output in both forms (`response_format` / `text.format`), built on FastAPI + Pydantic
+- **Protocol Bridging** — Client contract decoupled from upstream protocol: native-first dispatch with automatic Chat↔Responses translation, so one client contract reaches every configured model
 - **Multi-Provider Configuration** — Declare multiple OpenAI-compatible providers in `config/config.yaml`; API keys are injected via environment variables
 - **Model Aliases** — Stable public aliases mapped to concrete provider/models internally; upstream switches are transparent to clients
 - **Retry & Fallback** — Layer-aware retry policy (exponential backoff, respects Retry-After) with multi-provider fallback chains and alias-level budgets
 - **Four-Layer Call Validation** — Transport (DNS/timeout/connection) → Provider (429/5xx/auth) → Protocol (missing choices/unknown events) → Semantic (JSON Schema + declarative business rules)
-- **Streaming** — SSE forwarding with TTFT measurement, first-chunk gate, and a three-state terminal machine
+- **Streaming** — SSE forwarding with TTFT measurement, first-chunk gate, a three-state terminal machine, and first-class reasoning passthrough (`delta.reasoning_content` / responses reasoning item)
 - **Prompt Templates** — Files as the single source of truth; name+version+hash immutability; sandboxed rendering with context-budget enforcement
-- **Audit & Metrics** — PostgreSQL-persisted nine-dimension traces, per-attempt records, frozen cost snapshots, and Prometheus metrics
+- **Audit & Metrics** — PostgreSQL-persisted nine-dimension traces, per-attempt records, frozen cost snapshots, unified front-door rejection audit (REJECTED), and Prometheus metrics
 - **Auth & Rate Limiting** — API key authentication (hashed storage + admin issuance API) with four-layer admission control (global/tenant/provider/TPM)
 - **Idempotency** — `Idempotency-Key` support for non-streaming requests; single-flight with in-memory/PG dual-mode storage
 - **Health & Admin** — `/health`, `/health/providers`, circuit-breaker state machine + active probing, `/admin/keys` issuance
@@ -55,7 +56,7 @@ uvicorn fast_llm_gateway.main:app --reload
 **Verify:**
 
 ```bash
-pytest tests/ -q                    # 161 tests, fully offline
+pytest tests/ -q                    # 246 tests, fully offline
 curl http://localhost:8000/health   # {"status": "ok"}
 ```
 
@@ -69,7 +70,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer <your-gateway-api-key>" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gpt-fast",
+    "model": "agent-default-kimi",
     "messages": [{"role": "user", "content": "Hello"}],
     "stream": true
   }'
@@ -127,7 +128,7 @@ flowchart TD
     K --> L[Outbound encoding<br>chat to_sse / responses to_responses_sse]
     L --> M[L4-a Structured Schema validation + bounded repair]
     M --> N[L4-b SemanticValidator business rules<br>audit_only record / truncate 422]
-    N --> O[Terminal machine completed / failed / cancelled]
+    N --> O[Terminal machine completed / failed / rejected]
     O --> P[call_records 9-dim + call_attempts per-hop<br>PostgreSQL 5 tables / repo=None fallback]
     Q[HealthProber active probing<br>circuit-open only, GET /models, off by default] -.->|record_probe closes circuit| F
 ```
@@ -178,8 +179,8 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 ## Documentation
 
 - [Architecture](docs/architecture.md) — Request flow, four-layer validation, configuration & data model design
-- [Assertion Registry](docs/test-assertions.md) — 161 registered test assertions (coverage tracking & management)
+- [Assertion Registry](docs/test-assertions.md) — 246 registered test assertions (coverage tracking & management)
 
 ## Status
 
-All feature domains are complete: dual-form API (Chat/Responses, streaming & non-streaming, with idempotency), four-layer call validation (including the business-rules engine), Prompt behavioral contracts, observability (nine-dimension traces + per-attempt records + metrics), storage persistence (5 tables + Alembic + dual-mode), auth/rate-limiting/key issuance, and health state machine + active probing. 161 tests pass fully offline.
+All feature domains are complete: dual-form API (Chat/Responses, streaming & non-streaming, with idempotency), protocol bridging with dual-form structured output, four-layer call validation (including the business-rules engine), Prompt behavioral contracts, observability (nine-dimension traces + per-attempt records + front-door rejection audit + metrics), storage persistence (5 tables + Alembic + dual-mode), auth/rate-limiting/key issuance, and health state machine + active probing. 246 tests pass fully offline.
