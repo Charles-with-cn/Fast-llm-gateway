@@ -10,7 +10,7 @@ import json
 import time
 from typing import AsyncIterator
 
-from ...domain.capabilities import ApiShape, Capabilities
+from ...domain.capabilities import Capabilities
 from ...domain.errors import DomainError, ErrorCode, Layer
 from ...domain.events import (
     ContentDelta,
@@ -62,15 +62,14 @@ def to_domain(req: ResponsesApiRequest, request_id: str) -> ResponsesRequest:
 def capability_gaps(req: ResponsesRequest, caps: Capabilities) -> list[str]:
     """收集请求与能力矩阵的全部缺口（非抛出式），供三级漏斗与路由能力过滤复用。"""
     gaps: list[str] = []
-    if ApiShape.RESPONSES not in caps.api_shapes:
-        gaps.append("api_shape:responses")
+    # api_shape 不再作为缺口：缺客户端形态的端点由引擎桥接翻译（原生优先），真能力缺口（tools 等）仍在此拒绝
     if req.tools and not caps.tools:
         gaps.append("tools")
     return gaps
 
 
 def check_capabilities(req: ResponsesRequest, caps: Capabilities) -> None:
-    """能力校验：api_shape 为硬过滤条件，缺口一次性列出并拒绝。"""
+    """能力校验：api_shape 已由桥接层兜底（不再硬拒），其余缺口一次性列出并拒绝。"""
     gaps = capability_gaps(req, caps)
 
     if gaps:

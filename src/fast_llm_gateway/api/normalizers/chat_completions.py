@@ -5,7 +5,7 @@ import json
 import time
 from typing import TYPE_CHECKING, AsyncIterator
 
-from ...domain.capabilities import ApiShape, Capabilities, JsonSchemaSupport
+from ...domain.capabilities import Capabilities, JsonSchemaSupport
 from ...domain.errors import DomainError, ErrorCode, Layer
 from ...domain.events import (
     ContentDelta,
@@ -92,8 +92,7 @@ def capability_gaps(req: ChatRequest, caps: Capabilities) -> list[str]:
     """收集请求与能力矩阵的全部缺口（非抛出式），供三级漏斗与路由能力过滤复用。"""
     gaps: list[str] = []
 
-    if ApiShape.CHAT_COMPLETIONS not in caps.api_shapes:
-        gaps.append("api_shape:chat_completions")
+    # api_shape 不再作为缺口：缺客户端形态的端点由引擎桥接翻译（原生优先），真能力缺口（tools 等）仍在此拒绝
     if req.response_format:
         if req.response_format.type == "json_schema" and caps.json_schema is not JsonSchemaSupport.NATIVE:
             gaps.append("json_schema")

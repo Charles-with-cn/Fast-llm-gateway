@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：36 个测试文件，223 个测试方法，全部通过。
+当前规模：37 个测试文件，229 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -133,7 +133,7 @@
 | 123 | tests/unit/test_responses_encoder.py | test_from_domain_matches_completed_structure | 结构一致性 | from_domain 与 completed 帧 response 在 id/object/status/model/output/usage 六字段一致 |
 | 124 | tests/integration/test_responses_api.py | test_responses_stream_sse | 流式端到端 | 200；SSE 含 created/output_text.delta/completed 与输出文本 |
 | 125 | tests/integration/test_responses_api.py | test_responses_non_stream_json | 非流式 JSON | status=completed；model=resolved；output[0].content[0].text 正确；usage 细目完整 |
-| 126 | tests/integration/test_responses_api.py | test_capability_gap_400 | 能力缺口 | 别名链无原生 Responses 端点 → 400 unsupported_capability |
+| 126 | tests/integration/test_responses_api.py | test_capability_gap_bridged | api_shape 桥接（契约更新） | 别名链仅 chat 端点：Responses 请求桥接成功 200（原断言 400 unsupported_capability），上游收到 ChatRequest |
 | 127 | tests/integration/test_responses_api.py | test_unsupported_params_listed | 不支持字段 | 400 unsupported_parameter；store/background 全量列出 |
 | 128 | tests/integration/test_responses_api.py | test_idempotent_replay | 幂等重放 | 同键同指纹两次响应一致；adapter 仅调用 1 次 |
 | 129 | tests/integration/test_responses_api.py | test_idempotent_conflict_409 | 幂等冲突 | 同键异指纹 409 idempotency_conflict |
@@ -231,3 +231,9 @@
 | 222 | tests/unit/test_responses_encoder.py | test_no_reasoning_regression | 无思维链回归 | message item index=0，帧序列与修复前一致（仅开启帧推迟到首个 ContentDelta），completed.output 仅 message |
 | 223 | tests/unit/test_responses_encoder.py | test_reasoning_only_no_content | 仅思维链无正文 | reasoning 于 Done 处收尾（全文）+ 空 message item 开闭 + completed 形状完整 |
 | 224 | tests/unit/test_responses_encoder.py | test_interleaved_content_before_reasoning | 交错免疫 | ContentDelta 先于 ReasoningDelta：message 开 index=0、reasoning 懒开启 index=1，各帧 output_index 一致，completed.output=[reasoning, message] |
+| 225 | tests/unit/test_protocol_bridge.py | test_chat_to_responses_bridge | chat→responses 桥接 | responses-only 端点收到翻译后 ResponsesRequest（messages→input、instructions=None、参数直映、request_id 保留） |
+| 226 | tests/unit/test_protocol_bridge.py | test_responses_to_chat_bridge | responses→chat 桥接 | chat-only 端点收到 ChatRequest（instructions→system 前置、input 列表直映） |
+| 227 | tests/unit/test_protocol_bridge.py | test_native_preferred_over_bridge | 原生优先 | 双协议端点 chat 请求走 chat_stream，responses_stream 零调用 |
+| 228 | tests/unit/test_protocol_bridge.py | test_api_shape_no_longer_hard_reject | api_shape 门控解除 | 仅 responses 端点正常路由 chat 请求；tools 真缺口仍拒（ALL_PROVIDERS_EXHAUSTED，回归） |
+| 229 | tests/unit/test_protocol_bridge.py | test_str_input_bridged_to_user_message | str input 桥接 | input:str → messages=[user]，instructions→system 前置；反向 messages 直映不拆 instructions |
+| 230 | tests/unit/test_protocol_bridge.py | test_bridged_streaming_end_to_end | 桥接流式端到端 | chat 流式 → responses-only 端点 → SSE 完整（chunk + [DONE] 终结） |

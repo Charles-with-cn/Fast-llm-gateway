@@ -75,8 +75,8 @@ async def test_responses_non_stream_json(api, make_entry):
     assert body["usage"]["input_tokens_details"]["cached_tokens"] == 0
 
 
-async def test_capability_gap_400(api, make_entry):
-    """验证别名链无原生 Responses 端点时返回 400 unsupported_capability。"""
+async def test_capability_gap_bridged(api, make_entry):
+    """验证别名链仅 chat 端点时 Responses 请求经桥接成功（api_shape 不再硬拒，契约更新：原 400 unsupported_capability）。"""
     entries = [  # 仅 chat_completions 能力
         make_entry("fake-a/model-x", [ok_events()]),
         make_entry("fake-b/model-y", [ok_events(resolved_model="fake-b/model-y")]),
@@ -86,8 +86,10 @@ async def test_capability_gap_400(api, make_entry):
         resp = await client.post("/v1/responses", json={
             "model": "agent-fast", "input": "hi",
         })
-    assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "unsupported_capability"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "completed"
+    from fast_llm_gateway.domain.messages import ChatRequest
+    assert isinstance(env.entries[0].adapter.calls[0], ChatRequest)  # 桥接证据：上游收到翻译后的 ChatRequest
 
 
 async def test_unsupported_params_listed(api, make_entry):

@@ -14,6 +14,7 @@ from ..audit.logger import AttemptRecord, AuditLogger, TraceRecord
 from ..audit.metrics import observe_call
 from ..audit.timing import CallTimer
 from ..core.config import GatewayConfig, RepairCfg
+from ..domain.capabilities import ApiShape
 from ..domain.errors import ERROR_HTTP_MAP, DomainError, ErrorCode, Layer, Stage
 from ..domain.events import (
     ContentDelta,
@@ -46,6 +47,7 @@ from .retry import RequestBudget, RetryExecutor
 from .router import DomainRequest, Router
 from .streaming import StreamTerminal, gate_stream
 from .token_estimator import estimate_messages_tokens
+from .translate import chat_to_responses, responses_to_chat
 
 logger = logging.getLogger(__name__)
 
@@ -458,12 +460,20 @@ class GatewayEngine:
                         try:
                             # 供应商槽按尝试粒度获取：全局/租户槽由外层持有，此处不重复计数
                             provider_slot = self._admission.acquire_provider(entry.provider.name)
+                            # 客户端形态与上游协议解耦：端点原生支持客户端形态则直连，
+                            # 否则桥接翻译到端点原生形态（原生优先，桥接兜底）
                             if shape == "chat":
                                 assert isinstance(req, ChatRequest)
-                                raw_stream = entry.adapter.chat_stream(req)
+                                if ApiShape.CHAT_COMPLETIONS in entry.capabilities.api_shapes:
+                                    raw_stream = entry.adapter.chat_stream(req)
+                                else:
+                                    raw_stream = entry.adapter.responses_stream(chat_to_responses(req))
                             else:
                                 assert isinstance(req, ResponsesRequest)
-                                raw_stream = entry.adapter.responses_stream(req)
+                                if ApiShape.RESPONSES in entry.capabilities.api_shapes:
+                                    raw_stream = entry.adapter.responses_stream(req)
+                                else:
+                                    raw_stream = entry.adapter.chat_stream(responses_to_chat(req))
                             stream = gate_stream(
                                 raw_stream,
                                 alias.budget.ttft_timeout,
