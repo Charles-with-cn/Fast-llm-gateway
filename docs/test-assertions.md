@@ -4,7 +4,7 @@
 
 运行方式：`.venv\Scripts\python.exe -m pytest tests/ -v`（离线运行：MockTransport/FakeAdapter 零真实网络，假时钟零真实等待，零真实 API Key）。
 
-当前规模：38 个测试文件，237 个测试方法，全部通过。
+当前规模：39 个测试文件，246 个测试方法，全部通过。
 
 | 编号 | 测试文件 | 测试方法 | 测试内容 | 断言点 |
 |---|---|---|---|---|
@@ -245,3 +245,12 @@
 | 236 | tests/unit/test_responses_structured.py | test_responses_write_once_failed_trace | responses write-once | 非流式非法 JSON → trace failed/failed + SCHEMA_VIOLATION（repair 关） |
 | 237 | tests/unit/test_responses_structured.py | test_responses_repair_connected | responses 修复接通 | 修复成功交付；chat 形态修复请求经桥接回 responses 上游；failed→passed 双 trace |
 | 238 | tests/unit/test_responses_structured.py | test_translate_format_roundtrip | 翻译互映 | response_format ↔ text_format 双向桥接往返一致；无格式双向 None |
+| 239 | tests/integration/test_front_door_audit.py | test_unknown_alias_rejected_audited | 未知别名留痕 | UNKNOWN_MODEL_ALIAS + 恰 1 条 REJECTED（无端点、400）+ route_decisions 零新增 |
+| 240 | tests/integration/test_front_door_audit.py | test_capability_exhausted_rejected_audited | 能力全拒绝留痕 | UNSUPPORTED_CAPABILITY + 1 条 REJECTED + route_decisions 恰 1 条（候选全 capability rejected） |
+| 241 | tests/integration/test_front_door_audit.py | test_prompt_not_found_rejection_audited | 模板未注册留痕 | 400 prompt_not_found + 恰 1 条 REJECTED（requested_model 取 body.model） |
+| 242 | tests/integration/test_front_door_audit.py | test_prompt_variable_invalid_rejection_audited | 模板变量缺失留痕 | 400 prompt_variable_invalid + 恰 1 条 REJECTED |
+| 243 | tests/integration/test_front_door_audit.py | test_prompt_context_exceeded_rejection_audited | 上下文超预算留痕 | handler 级构造 PROMPT_CONTEXT_EXCEEDED → 400 + 恰 1 条 REJECTED |
+| 244 | tests/integration/test_front_door_audit.py | test_prompt_conflict_rejection_audited | prompt/messages 冲突留痕 | 400 prompt_conflict + 恰 1 条 REJECTED |
+| 245 | tests/integration/test_front_door_audit.py | test_unsupported_params_rejection_audited | L2 词汇拒绝留痕 | 400 unsupported_parameter + 恰 1 条 REJECTED |
+| 246 | tests/integration/test_front_door_audit.py | test_l1_and_401_exempt_from_audit | L1/401 豁免钉死 | L1 语法（invalid_request）与 401 鉴权失败均零审计新增 |
+| 247 | tests/integration/test_front_door_audit.py | test_audit_failure_isolated | 留痕故障隔离 | 留痕抛错时 400 错误响应仍正常返回 |

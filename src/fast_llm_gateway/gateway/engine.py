@@ -15,7 +15,14 @@ from ..audit.metrics import observe_call
 from ..audit.timing import CallTimer
 from ..core.config import GatewayConfig, RepairCfg
 from ..domain.capabilities import ApiShape
-from ..domain.errors import ERROR_HTTP_MAP, DomainError, ErrorCode, Layer, Stage
+from ..domain.errors import (
+    ERROR_HTTP_MAP,
+    CapabilityExhaustedError,
+    DomainError,
+    ErrorCode,
+    Layer,
+    Stage,
+)
 from ..domain.events import (
     ContentDelta,
     ReasoningDelta,
@@ -412,7 +419,17 @@ class GatewayEngine:
         """核心编排：fallback 链 × 重试循环，首个内容事件成功输出前的失败均可 fallback；全程 Trace/指标采集。"""
         timer = CallTimer()
         timer.mark("route_start")
-        decision, alias = self._router.resolve(req)
+        try:
+            decision, alias = self._router.resolve(req)
+        except DomainError as err:
+            # 路由层拒绝留痕：能力全拒先落 RouteDecision（可解释性不丢），再落无端点 REJECTED trace；
+            # resolve 失败时到不了 acquire，与 429 许可拒绝天然不相交（同一请求至多一条 REJECTED）
+            if isinstance(err, CapabilityExhaustedError) and err.route_decision is not None:
+                await self._router.record(err.route_decision)
+            await self._record_rejection(
+                req=req, timer=timer, err=err, run_id=run_id, step_id=step_id, prompt_info=prompt_info
+            )
+            raise
         timer.mark("route_end")
         await self._router.record(decision)
 

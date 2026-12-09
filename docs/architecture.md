@@ -188,6 +188,8 @@ Gateway 无 Run 概念（Run/重放/任务持久化归 Harness）：
 
 审计写入失败降级为 warning，绝不传播到请求链路——成功的调用不得因可观测性故障变 500。
 
+**前置拒绝统一审计**：拒绝审计覆盖路由层（未知别名 / 能力全拒 / 429 许可拒绝）+ normalizer 层（模板四码 / L2 词汇），统一落一条无端点 `rejected` Trace（provider/resolved_model 为空，字段口径一致）；能力全拒时 RouteDecision 一并落库（可解释性不丢）。L1 语法与 401 鉴权维持日志口径、不留痕。normalizer 层留痕挂在 DomainError/校验异常处理器统一兜（白名单触发、body 解析失败自然豁免、全程故障隔离）。
+
 ## 6. 四层调用成功校验（validation/，已落地）
 
 | 层 | 内容 | 重试 | Fallback |
@@ -310,7 +312,8 @@ call_records        # 调用 Trace 九维度：call_id(唯一)、run_id/step_id�
                     # reasoning_content（思维链聚合，与 content 平级分离，同受敏感策略处理）、
                     # cost（写入冻结）、content（脱敏后）、semantic_ruleset、semantic_violations
                     # terminal_state：completed/failed/cancelled；审计层另有 rejected 终态
-                    # （许可拒绝 429，无端点记录：provider/resolved_model 为空）
+                    # （前置拒绝统一留痕：许可拒绝 429 / 路由层（未知别名、能力全拒）/
+                    #  normalizer 层（模板/L2），无端点记录：provider/resolved_model 为空）
 call_attempts       # 单次尝试：attempt_no、provider、model、layer_failed、error_code、latency、
                     # error_message（失败根因短文本）、error_detail（结构明细 JSON）、
                     # parent_attempt_id（修复调用关联）

@@ -182,3 +182,15 @@ class DomainError(Exception):
         if self.capability:
             error["capability"] = self.capability
         return status, {"error": error}
+
+
+class CapabilityExhaustedError(DomainError):
+    """能力全拒专用错误：携带被丢弃的 RouteDecision（供引擎落库，可解释性不丢）。
+
+    外部行为（错误码/message/HTTP 状态）与 DomainError 完全一致，仅多携带决策记录。
+    """
+
+    def __init__(self, *args, route_decision=None, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        """以 DomainError 参数 + route_decision 初始化。"""
+        super().__init__(*args, **kwargs)
+        self.route_decision = route_decision

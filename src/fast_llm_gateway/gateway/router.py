@@ -12,7 +12,7 @@ from typing import Protocol
 from ..api.normalizers import chat_completions as chat_norm
 from ..api.normalizers import responses as responses_norm
 from ..core.config import AliasCfg
-from ..domain.errors import DomainError, ErrorCode, Layer
+from ..domain.errors import CapabilityExhaustedError, DomainError, ErrorCode, Layer
 from ..domain.messages import ChatRequest, ResponsesRequest
 from ..providers.registry import EndpointRegistry
 from .health import HealthTracker
@@ -114,11 +114,12 @@ class Router:
             # 全部因能力缺口被拒 → 请求级 400（字段合法但 Provider 链无能力满足）；
             # 否则（含策略过滤）→ 链路耗尽 502
             if decision.rejected and all(r.step == "capability" for r in decision.rejected):
-                raise DomainError(
+                raise CapabilityExhaustedError(
                     ErrorCode.UNSUPPORTED_CAPABILITY,
                     f"No endpoint for alias '{req.requested_model}' can satisfy the request capabilities.",
                     layer=Layer.REQUEST,
                     detail={"rejected": [r.__dict__.copy() for r in decision.rejected]},
+                    route_decision=decision,  # 决策随异常上交引擎落库（可解释性不丢）
                 )
             raise DomainError(
                 ErrorCode.ALL_PROVIDERS_EXHAUSTED,
